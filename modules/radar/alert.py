@@ -47,6 +47,8 @@ def _source_name(src: str) -> str:
         return rest
     if fam == "reddit":
         return f"r/{rest}"
+    if fam == "x":
+        return f"@{rest}"
     return fam.upper()
 
 
@@ -82,6 +84,12 @@ def incident_text(inc, items, now: float, note: str = "") -> str:
             m = json.loads(it["metrics"] or "{}")
             facts.append(f"⬆ {m.get('ups', 0)} ({m.get('velocity', 0)}/min)")
             break
+    old = [json.loads(i["metrics"] or "{}").get("old_clip") for i in items
+           if i["source"].startswith("x:")]
+    old = [o for o in old if o]
+    if old:
+        day = dt.datetime.fromtimestamp(min(old), dt.timezone.utc).strftime("%d %b")
+        facts.append(f"📼 old clip — video first uploaded to X {day}")
     if inc["graphic"]:
         facts.append("⚠️ graphic")
     facts.append(f"score {inc['score']}")

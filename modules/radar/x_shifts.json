@@ -1,0 +1,8 @@
+{
+  "_note": "Which spare X accounts read X when, in `timezone`. An account name N is the cookie file modules/radar/data/x_cookies_N.txt (Netscape cookies.txt with auth_token + ct0). Both accounts of a shift run at once, each on its own human-like rhythm (owner 2026-11-27: option B, ~12 min average per account). A shift with no accounts = X is off then. A shift may run past midnight (17:00 -> 05:00).",
+  "timezone": "Europe/Chisinau",
+  "shifts": [
+    {"from": "17:00", "to": "05:00", "accounts": ["1", "2"]},
+    {"from": "05:00", "to": "17:00", "accounts": []}
+  ]
+}

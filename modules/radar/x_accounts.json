@@ -1,5 +1,5 @@
 {
-  "_note": "DRAFT for the owner to strike/add — the X accounts the radar will read (through one private X List per spare account; the X source is not built yet, format may change). `owner` = picked by the owner, `suggested` = proposed as similar, to be measured (tweets/day, % with video, how early) before it goes live.",
+  "_note": "The X accounts the radar watches (sources/x.py): ONE search per look, (from:a OR from:b …) filter:native_video — no X List needed. Owner 2026-11-27: keep all of them, EndWokeness/leftismforu included. `status` is informational only. Which spare accounts read when: x_shifts.json.",
   "accounts": [
     {"handle": "visegrad24",     "status": "owner",     "why": "breaking news + video, Europe/world, very fast (often community-noted — verify)"},
     {"handle": "ClashReport",    "status": "owner",     "why": "clashes, protests, incidents — video"},

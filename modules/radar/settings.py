@@ -110,6 +110,20 @@ REDDIT_CHECKS_MAX = _int("RADAR_REDDIT_CHECKS_MAX", 3)
 REDDIT_RECHECK_M = _int("RADAR_REDDIT_RECHECK_M", 30)
 REDDIT_MIN_UPS = _int("RADAR_REDDIT_MIN_UPS", 50)
 
+# --- X (Twitter) — sources/x.py ----------------------------------------------
+# Who is watched (x_accounts.json) and which SPARE accounts read when
+# (x_shifts.json; account N = DATA_DIR/x_cookies_N.txt). No shift with a
+# cookie file = X off.
+X_ACCOUNTS_FILE = _str("RADAR_X_ACCOUNTS_FILE", os.path.join(HERE, "x_accounts.json"))
+X_SHIFTS_FILE = _str("RADAR_X_SHIFTS_FILE", os.path.join(HERE, "x_shifts.json"))
+X_MEAN_GAP_M = float(_str("RADAR_X_MEAN_GAP_M", "12"))   # per account (owner, 2026-11-27)
+X_MAX_AGE_H = _int("RADAR_X_MAX_AGE_H", 3)
+X_BURST_NEW = _int("RADAR_X_BURST_NEW", 3)     # new videos in one look = something's up
+X_STALE_H = _int("RADAR_X_STALE_H", 24)        # video uploaded this long before the tweet = old clip
+# x.com's persisted id for its search query; X's web app changes it now and
+# then — the group is told when it stops working.
+X_SEARCH_ID = _str("RADAR_X_SEARCH_ID", "Za9-aiSxqqLDXUNFg6XuGA")
+
 # --- Hazard feeds -----------------------------------------------------------
 HAZARD_POLL_S = _int("RADAR_HAZARD_POLL_S", 300)
 QUAKE_MIN_WORLD = float(_str("RADAR_QUAKE_MIN_WORLD", "6.0"))
