@@ -166,6 +166,7 @@ class Radar:
         self.health = {}       # source -> {"fails": n, "warned": bool, "ok": ts}
         self.seeded = set()
         self.xwatch = None     # sources/x.Watch, made on the first X tick
+        self._x_busy = False
 
     # --- health -------------------------------------------------------------
     async def _ok(self, name):
@@ -200,6 +201,15 @@ class Radar:
     async def poll_x(self, _ctx=None):
         """Every ~20 s: does any X account on shift want to look now? Each
         has its own human rhythm (sources/x.py) — this only asks it."""
+        if self._x_busy:          # a look is still running (embed lookups take a while)
+            return
+        self._x_busy = True
+        try:
+            await self._poll_x()
+        finally:
+            self._x_busy = False
+
+    async def _poll_x(self):
         now = time.time()
         if self.xwatch is None:
             self.xwatch = xsrc.Watch()
@@ -429,7 +439,8 @@ class Radar:
             else:
                 log.info("Reddit off — no spare-account cookies at %s", S.REDDIT_COOKIES_FILE)
             if xsrc.enabled():
-                jq.run_repeating(self.poll_x, X_TICK_S, first=30, name="x")
+                jq.run_repeating(self.poll_x, X_TICK_S, first=30, name="x",
+                               job_kwargs={"max_instances": 2})
             else:
                 log.info("X off — no shift account with a cookie file, or no handles")
             jq.run_repeating(self.poll_hazards, S.HAZARD_POLL_S, first=10, name="hazards")
