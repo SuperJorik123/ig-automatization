@@ -24,12 +24,13 @@ from zoneinfo import ZoneInfo
 
 from modules.radar import alert as A, calendar_, settings as S
 from modules.radar.pipeline import Pipeline
-from modules.radar.sources import hazards, reddit, telegram as tgsrc
+from modules.radar.sources import hazards, reddit, telegram as tgsrc, x as xsrc
 from modules.radar.store import Store
 
 log = logging.getLogger("radar")
 
 FAIL_WARN_AFTER = 3
+X_TICK_S = 20           # how often the X accounts are asked whether they want to look
 SEND_DEBOUNCE_S = 60     # a double tap on 📤 Send to bot doesn't open two plan cards
 
 
@@ -164,6 +165,7 @@ class Radar:
         self.pipe = None
         self.health = {}       # source -> {"fails": n, "warned": bool, "ok": ts}
         self.seeded = set()
+        self.xwatch = None     # sources/x.Watch, made on the first X tick
 
     # --- health -------------------------------------------------------------
     async def _ok(self, name):
@@ -194,6 +196,40 @@ class Radar:
         await self._ok("Reddit")
         for it in items:
             await self.pipe.ingest(it)
+
+    async def poll_x(self, _ctx=None):
+        """Every ~20 s: does any X account on shift want to look now? Each
+        has its own human rhythm (sources/x.py) — this only asks it."""
+        now = time.time()
+        if self.xwatch is None:
+            self.xwatch = xsrc.Watch()
+            self.xwatch.reload(now)
+        handles = xsrc.load_handles()
+        for acct in self.xwatch.due(now):
+            try:
+                items = await asyncio.to_thread(xsrc.check_feed, acct, handles)
+            except xsrc.AccountRefused as exc:
+                self.xwatch.refused(acct, time.time(), str(exc))
+                continue
+            except xsrc.QueryGone as exc:
+                self.xwatch.done(acct, time.time())
+                await self._fail("X", f"{exc} — X changed its web app; the search id "
+                                      "(RADAR_X_SEARCH_ID) needs updating")
+                continue
+            except Exception as exc:
+                self.xwatch.done(acct, time.time())
+                await self._fail("X", exc)
+                continue
+            self.xwatch.done(acct, time.time(), len(items))
+            await self._ok("X")
+            if not self.store.db.execute(
+                    "SELECT 1 FROM items WHERE source LIKE 'x:%' LIMIT 1").fetchone():
+                self.pipe.seed(items)     # the very first look: recorded, not alerted
+                continue
+            for it in items:
+                await self.pipe.ingest(it)
+        while self.xwatch.notices:
+            await self.pipe.notifier.text("⚠️ " + A.esc(self.xwatch.notices.pop(0)))
 
     async def poll_hazards(self, _ctx=None):
         for name, fn in hazards.FETCHERS.items():
@@ -361,6 +397,8 @@ class Radar:
                  f"alerts: {self.store.alerts_since(now - 86400)}",
                  f"AI labels today: {self.store.ai_calls(day)}/{S.AI_MAX_PER_DAY}",
                  f"Telegram listener: {'on' if self.client else 'OFF'}"]
+        if self.xwatch is not None:
+            lines += self.xwatch.status(now)
         for name, h in sorted(self.health.items()):
             mark = "✅" if not h["fails"] else f"⚠️ {h['fails']} fails"
             lines.append(f"{name}: {mark}")
@@ -390,6 +428,10 @@ class Radar:
                 jq.run_repeating(self.poll_reddit, S.REDDIT_POLL_S, first=20, name="reddit")
             else:
                 log.info("Reddit off — no spare-account cookies at %s", S.REDDIT_COOKIES_FILE)
+            if xsrc.enabled():
+                jq.run_repeating(self.poll_x, X_TICK_S, first=30, name="x")
+            else:
+                log.info("X off — no shift account with a cookie file, or no handles")
             jq.run_repeating(self.poll_hazards, S.HAZARD_POLL_S, first=10, name="hazards")
             jq.run_repeating(self.check_spikes, S.SPIKE_CHECK_S, first=60, name="spikes")
             jq.run_repeating(self.prune, 86400, first=300, name="prune")
@@ -515,6 +557,41 @@ def _hazards_now():
             print("  " + A.hazard_text(it, now).replace("\n", "\n  "))
 
 
+def _x_plan(hours: float):
+    """Print when each X account would look over the next `hours` — no requests."""
+    tz, _ = xsrc.load_shifts()
+    looks = xsrc.simulate(hours)
+    if not looks:
+        print("X: no account on any shift (x_shifts.json + data/x_cookies_N.txt)")
+        return
+    by = {}
+    for a, t in looks:
+        by.setdefault(a, []).append(t)
+    for a, ts in sorted(by.items()):
+        gaps = [(b - c) / 60 for c, b in zip(ts, ts[1:]) if b - c < 3 * 3600]
+        print(f"account {a}: {len(ts)} looks, gaps {min(gaps):.1f}-{max(gaps):.1f} min, "
+              f"average {sum(gaps) / len(gaps):.1f}" if gaps else f"account {a}: {len(ts)} looks")
+    for a, t in looks:
+        print(f"  {dt.datetime.fromtimestamp(t, tz):%a %H:%M:%S}  account {a}")
+
+
+def _x_check():
+    """ONE look per X account now (a real request each) — prints what it found."""
+    handles = xsrc.load_handles()
+    print(f"watching {len(handles)} accounts in {len(xsrc.queries(handles))} search(es)")
+    for a in xsrc.accounts():
+        try:
+            items = xsrc.check_feed(a, handles)
+        except Exception as exc:
+            print(f"account {a}: FAILED {type(exc).__name__}: {exc}")
+            continue
+        print(f"account {a}: OK, {len(items)} new video tweet(s) under {S.X_MAX_AGE_H} h")
+        for it in items[:8]:
+            old = " [OLD CLIP]" if it.metrics.get("old_clip") else ""
+            print(f"  {it.source} {it.duration:.0f}s{old} {it.text[:80]!r}")
+        xsrc._seen.clear()      # the next account sees the same feed fresh
+
+
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     for noisy in ("httpx", "apscheduler", "telethon.network"):
@@ -526,9 +603,17 @@ def main(argv=None):
     p.add_argument("--join", action="store_true")
     p.add_argument("--check", action="store_true")
     p.add_argument("--hazards", action="store_true")
+    p.add_argument("--x-plan", type=float, metavar="HOURS", nargs="?", const=24,
+                   help="show when each X account would look (no requests)")
+    p.add_argument("--x-check", action="store_true",
+                   help="one real look per X account, printed")
     a = p.parse_args(argv)
     if a.hazards:
         return _hazards_now()
+    if a.x_plan:
+        return _x_plan(a.x_plan)
+    if a.x_check:
+        return _x_check()
     if a.login or a.join or a.check:
         if not (S.API_ID and S.API_HASH):
             raise SystemExit(f"RADAR_API_ID / RADAR_API_HASH missing in {S.ENV_FILE}")
