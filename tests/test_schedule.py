@@ -139,56 +139,53 @@ def test_the_source_post_survives_the_round_trip():
     assert state["source"] == {"platform": "x", "text": "t", "author": "a"}
 
 
-# --- US evening slots --------------------------------------------------------
-
-US = schedule.US_TZ
+# --- US time slots (17:00-18:00 and 23:00-03:00 Chisinau) --------------------
 
 
-def us(*args):
-    return dt.datetime(*args, tzinfo=US)
+def local(*args):
+    return dt.datetime(*args, tzinfo=TZ)
 
 
-def test_us_slot_is_8pm_eastern_tonight():
-    # 15:20 Chisinau = 08:20 New York (both on summer time in mid-October)
-    when = schedule.next_us_slot((), NOW)
-    assert when == us(2026, 10, 13, 20, 0)
-    assert when.astimezone(TZ).hour == 3            # 03:00 in Chisinau
+def test_windows_default():
+    assert schedule.US_WINDOWS == [((17, 0), (18, 0)), ((23, 0), (3, 0))]
 
 
-def test_us_slot_skips_taken_times_in_preference_order():
-    taken = [us(2026, 10, 13, 20, 0)]
-    assert schedule.next_us_slot(taken, NOW) == us(2026, 10, 13, 19, 0)
-    taken.append(us(2026, 10, 13, 19, 10))           # within 45 min of 19:00
-    assert schedule.next_us_slot(taken, NOW) == us(2026, 10, 13, 21, 0)
+def test_before_a_window_is_its_start():
+    assert schedule.next_us_slot(local(2026, 11, 29, 16, 30)) == local(2026, 11, 29, 17, 0)
+    assert schedule.next_us_slot(NOW) == local(2026, 10, 13, 17, 0)   # 15:20
 
 
-def test_us_slot_after_the_window_is_tomorrow_evening():
-    late = us(2026, 10, 13, 23, 30)
-    assert schedule.next_us_slot((), late) == us(2026, 10, 14, 20, 0)
+def test_inside_a_window_is_the_next_minute():
+    assert schedule.next_us_slot(local(2026, 11, 29, 17, 39)) == local(2026, 11, 29, 17, 40)
+    assert schedule.next_us_slot(local(2026, 11, 29, 17, 39, 50)) == \
+        local(2026, 11, 29, 17, 40)
+    assert schedule.next_us_slot(local(2026, 11, 29, 23, 5, 10)) == \
+        local(2026, 11, 29, 23, 6)
 
 
-def test_us_slot_mid_window_takes_what_is_left():
-    mid = us(2026, 10, 13, 20, 10)
-    assert schedule.next_us_slot((), mid) == us(2026, 10, 13, 21, 0)
+def test_between_windows_is_23_00():
+    assert schedule.next_us_slot(local(2026, 11, 29, 18, 10)) == local(2026, 11, 29, 23, 0)
+    assert schedule.next_us_slot(local(2026, 11, 29, 17, 59, 30)) == \
+        local(2026, 11, 29, 23, 0)                 # 18:00 is already outside
 
 
-def test_us_slot_follows_new_york_clock_changes():
-    # 18 Mar 2026: the US is on summer time, Europe not yet -> 6 h apart
-    when = schedule.next_us_slot((), us(2026, 3, 18, 9, 0))
-    assert when == us(2026, 3, 18, 20, 0)
-    assert when.astimezone(TZ).hour == 2
+def test_after_midnight_the_overnight_window_is_still_open():
+    assert schedule.next_us_slot(local(2026, 11, 30, 1, 15)) == local(2026, 11, 30, 1, 16)
+    # 03:00 closes it: the next one is that day's 17:00
+    assert schedule.next_us_slot(local(2026, 11, 30, 2, 59, 30)) == \
+        local(2026, 11, 30, 17, 0)
+    assert schedule.next_us_slot(local(2026, 11, 30, 4, 0)) == local(2026, 11, 30, 17, 0)
 
 
-def test_us_slot_full_week_is_none():
-    taken = [us(2026, 10, 13 + d, hh, mm) for d in range(8)
-             for hh, mm in schedule.US_SLOTS]
-    assert schedule.next_us_slot(taken, NOW) is None
+def test_us_windows_env_parsing():
+    assert schedule._windows("9:00-10:30, bad, 22:00-01:00") == \
+        [((9, 0), (10, 30)), ((22, 0), (1, 0))]
 
 
 def test_us_label_and_picker_button():
-    when = us(2026, 10, 13, 20, 0)
-    assert schedule.us_label(when, NOW) == "🇺🇸 Tonight 8:00pm ET · 03:00"
+    when = local(2026, 10, 13, 17, 40)
+    assert schedule.us_label(when, NOW) == "🇺🇸 Today 17:40 (10:40am ET)"
     assert schedule.us_label(when + dt.timedelta(days=1), NOW).startswith(
-        "🇺🇸 Tomorrow 8:00pm ET")
+        "🇺🇸 Tomorrow 17:40")
     first = schedule.picker_keyboard(NOW).inline_keyboard[0][0]
-    assert first.callback_data == f"b:at:{int(when.timestamp())}"
+    assert first.callback_data == "b:us"

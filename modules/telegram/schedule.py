@@ -13,7 +13,7 @@ sweep's reach, and fires it from the JobQueue. Everything here is pure and
 offline-testable, like branded.py.
 
 Callback namespace: "b:sched" opens the time picker, "b:us" (straight from
-the publish picker) schedules the next free US-evening slot, "b:at:<unix ts>"
+the publish picker or the time picker) schedules the next US slot, "b:at:<unix ts>"
 picks a preset, "b:back" returns to the platform picker — all on the publish picker,
 so under news_bot's "b:" router. "s:<id>:x" cancels a scheduled post; it is
 routed on the DB row, not on in-memory state, so it works after a restart.
@@ -143,18 +143,17 @@ def presets(current: dt.datetime | None = None) -> list:
 
 
 # --------------------------------------------------------------------------- #
-# US evening slots                                                            #
+# US time slots                                                               #
 # --------------------------------------------------------------------------- #
 #
 # The accounts are for a US audience, but a reel posted in the operator's
 # afternoon/evening (Chisinau) is first tested on Europe's prime time — the
 # reach data showed 11-36 % US viewers per reel against 62 % US followers.
-# US_SLOTS are the US-evening times in US_TZ (New York: Eastern + Central
-# is ~76 % of the US, both in their evening at these times), in ORDER OF
-# PREFERENCE: 8 pm first. Kept in New York time so the US/EU clock changes,
-# which fall on different dates, take care of themselves. A slot within
-# US_SLOT_GAP of a post already scheduled is skipped, so several posts in one
-# evening spread out instead of stacking on 8 pm.
+# US_WINDOWS (2026-11-29, owner's call) are the windows a 🇺🇸 post may go out
+# in, in the OPERATOR'S time (TZ): 17:00-18:00 and 23:00-03:00 by default. The
+# slot is simply the next minute inside one of them — 16:30 → 17:00, 17:39 →
+# 17:40, 18:10 → 23:00 — with no spacing between posts (there are too few
+# videos for that). US_TZ is only used to show the New York time on a label.
 
 
 def _tz(name: str, fallback: str):
@@ -169,63 +168,73 @@ def _tz(name: str, fallback: str):
 US_TZ = _tz(os.environ.get("US_TZ", "").strip(), "America/New_York")
 
 
-def _slots(raw: str) -> list:
+def _windows(raw: str) -> list:
+    """"17:00-18:00,23:00-03:00" -> [((17, 0), (18, 0)), ((23, 0), (3, 0))].
+    An end at or before its start runs past midnight."""
     out = []
     for part in raw.split(","):
-        m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", part)
-        if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
-            out.append((int(m.group(1)), int(m.group(2))))
+        m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*", part)
+        if m and all(int(m.group(i)) < lim for i, lim in
+                     ((1, 24), (2, 60), (3, 24), (4, 60))):
+            out.append(((int(m.group(1)), int(m.group(2))),
+                        (int(m.group(3)), int(m.group(4)))))
         elif part.strip():
-            log.warning("US_SLOTS: ignoring %r (want HH:MM)", part)
+            log.warning("US_WINDOWS: ignoring %r (want HH:MM-HH:MM)", part)
     return out
 
 
-US_SLOTS = _slots(os.environ.get("US_SLOTS", "")
-                  or "20:00,19:00,21:00,19:30,20:30,21:30,18:30,22:00")
-US_SLOT_GAP = dt.timedelta(minutes=int(os.environ.get("US_SLOT_GAP_MIN", "") or 45))
-# Not a slot that's about to start: the publish still has to be set up.
-_US_LEAD = dt.timedelta(minutes=5)
+US_WINDOWS = _windows(os.environ.get("US_WINDOWS", "")
+                      or "17:00-18:00,23:00-03:00")
 
 
-def next_us_slot(taken=(), current: dt.datetime | None = None,
+def _window_spans(current: dt.datetime, days: int) -> list:
+    """Every window as a (start, end) pair in TZ, from yesterday's (an
+    overnight one may still be open) through `days` days ahead, in order."""
+    spans = []
+    today = current.astimezone(TZ).date()
+    for d in range(-1, days + 1):
+        day = today + dt.timedelta(days=d)
+        for (sh, sm), (eh, em) in US_WINDOWS:
+            start = dt.datetime(day.year, day.month, day.day, sh, sm, tzinfo=TZ)
+            end = dt.datetime(day.year, day.month, day.day, eh, em, tzinfo=TZ)
+            if end <= start:
+                end += dt.timedelta(days=1)
+            spans.append((start, end))
+    return sorted(spans)
+
+
+def next_us_slot(current: dt.datetime | None = None,
                  days: int = 7) -> dt.datetime | None:
-    """The first US-evening slot (in preference order, today's US evening
-    before tomorrow's) that is still ahead and at least US_SLOT_GAP from every
-    moment in `taken`. None only when a whole week is full."""
-    current = current or now()
-    us_today = current.astimezone(US_TZ).date()
-    for d in range(days):
-        day = us_today + dt.timedelta(days=d)
-        for hh, mm in US_SLOTS:
-            when = dt.datetime(day.year, day.month, day.day, hh, mm, tzinfo=US_TZ)
-            if when < current + _US_LEAD:
-                continue
-            if any(abs(when - t) < US_SLOT_GAP for t in taken):
-                continue
-            return when
+    """The next whole minute inside a US window: inside one = the coming
+    minute (17:39:20 → 17:40), before one = its start. None only when no
+    window is configured."""
+    current = (current or now()).astimezone(TZ)
+    minute = current.replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+    for start, end in _window_spans(current, days):
+        if minute < end:
+            return max(minute, start)
     return None
 
 
 def us_label(when: dt.datetime, current: dt.datetime | None = None) -> str:
-    """'🇺🇸 Tonight 8:00pm ET · 03:00' — the US time, then the local one."""
+    """'🇺🇸 Today 17:40 (10:40am ET)' — the local time, then New York's."""
     current = current or now()
+    local = when.astimezone(TZ)
+    gap = (local.date() - current.astimezone(TZ).date()).days
+    day = "Today" if gap == 0 else "Tomorrow" if gap == 1 else local.strftime("%a")
     us = when.astimezone(US_TZ)
-    gap = (us.date() - current.astimezone(US_TZ).date()).days
-    day = "Tonight" if gap == 0 else "Tomorrow" if gap == 1 else us.strftime("%a")
     clock = us.strftime("%I:%M%p").lstrip("0").lower()
     zone = us.tzname() if getattr(US_TZ, "key", "") != "America/New_York" else "ET"
-    return f"🇺🇸 {day} {clock} {zone} · {when.astimezone(TZ):%H:%M}"
+    return f"🇺🇸 {day} {local:%H:%M} ({clock} {zone})"
 
 
-def picker_keyboard(current: dt.datetime | None = None,
-                    taken=()) -> InlineKeyboardMarkup:
-    """The next free US-evening slot on its own row, preset times two per
-    row, then back to the platform picker."""
+def picker_keyboard(current: dt.datetime | None = None) -> InlineKeyboardMarkup:
+    """The US slot on its own row (worked out on the tap, so it is the next
+    minute in a window THEN), preset times two per row, then back to the
+    platform picker."""
     rows = []
-    us = next_us_slot(taken, current)
-    if us is not None:
-        rows.append([InlineKeyboardButton(
-            us_label(us, current), callback_data=f"b:at:{int(us.timestamp())}")])
+    if next_us_slot(current) is not None:
+        rows.append([InlineKeyboardButton("🇺🇸 US time slot", callback_data="b:us")])
     btns = [InlineKeyboardButton(label, callback_data=f"b:at:{int(when.timestamp())}")
             for label, when in presets(current)]
     rows += [btns[i:i + 2] for i in range(0, len(btns), 2)]
@@ -279,6 +288,9 @@ def to_payload(state: dict) -> dict:
         # and video this is (the reel log needs both).
         "captions": state.get("captions") or {},
         "bundle": state.get("bundle") or {},
+        # /who: who sent it in and who scheduled it.
+        "submitter": state.get("submitter"),
+        "publisher": state.get("publisher"),
         "renders": [{"brand": r["brand"]["name"], "path": r["path"],
                      "headline": r["headline"], "kind": r.get("kind", "video")}
                     for r in renders],
@@ -319,6 +331,8 @@ def from_payload(payload: dict, brands: list) -> tuple:
              "video_key": payload.get("video_key", ""),
              "captions": payload.get("captions") or {},
              "bundle": payload.get("bundle") or {}, "renders": renders,
+             "submitter": payload.get("submitter"),
+             "publisher": payload.get("publisher"),
              "platforms": platforms, "sel_platforms": selected,
              "files": [r["path"] for r in payload["renders"]], "media": []}
     return state, sorted(set(missing))

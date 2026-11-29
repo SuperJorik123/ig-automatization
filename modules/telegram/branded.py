@@ -233,8 +233,8 @@ def platform_keyboard(platforms: list, selected: set) -> InlineKeyboardMarkup:
         InlineKeyboardButton("✕ Cancel", callback_data="b:cancel"),
     ])
     # Same platforms, later: see modules/telegram/schedule.py.
-    # 🇺🇸 = the next free US-evening slot in one tap (schedule.next_us_slot).
-    rows.append([InlineKeyboardButton("🇺🇸 US evening", callback_data="b:us"),
+    # 🇺🇸 = the next minute in a US window in one tap (schedule.next_us_slot).
+    rows.append([InlineKeyboardButton("🇺🇸 US time slot", callback_data="b:us"),
                  InlineKeyboardButton("🕒 Schedule", callback_data="b:sched")])
     return InlineKeyboardMarkup(rows)
 
@@ -377,14 +377,14 @@ WHEN_DELAYS = (("+1h", 3600), ("+3h", 3 * 3600), ("+6h", 6 * 3600))
 
 
 def when_keyboard() -> InlineKeyboardMarkup:
-    """The plan card's time picker: Now / +1h / +3h / +6h / 🇺🇸 US evening.
+    """The plan card's time picker: Now / +1h / +3h / +6h / 🇺🇸 US time slot.
     Any of them renders and then publishes with no further tap; 🎬 Just
     render stops at the publish picker like before."""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("▶ Now", callback_data="b:w:now")]
         + [InlineKeyboardButton(label, callback_data=f"b:w:+{secs}")
            for label, secs in WHEN_DELAYS],
-        [InlineKeyboardButton("🇺🇸 US evening", callback_data="b:w:us")],
+        [InlineKeyboardButton("🇺🇸 US time slot", callback_data="b:w:us")],
         [InlineKeyboardButton("🎬 Just render", callback_data="b:w:go"),
          InlineKeyboardButton("⬅ Back", callback_data="b:wback")],
     ])

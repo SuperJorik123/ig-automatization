@@ -3,6 +3,7 @@ decides what happens to the publish picker the render opens (`_after_render`).
 Telegram and the scheduler are stand-ins."""
 
 import asyncio
+import datetime as dt
 import time
 import types
 
@@ -45,7 +46,6 @@ def _run(monkeypatch, state):
     async def fake_schedule(context, st, msg, when, reply_msg=None):
         calls["scheduled"].append(when)
     monkeypatch.setattr(news_bot, "_schedule_post", fake_schedule)
-    monkeypatch.setattr(news_bot, "_taken_slots", lambda: [])
     prompt = _Prompt()
     ctx = types.SimpleNamespace(bot=object())
     asyncio.run(news_bot._after_render(ctx, state, prompt))
@@ -64,9 +64,11 @@ def test_a_delay_schedules_at_the_tapped_time(monkeypatch):
     assert [int(w.timestamp()) for w in calls["scheduled"]] == [ts]
 
 
-def test_us_evening_takes_the_next_us_slot(monkeypatch):
+def test_us_slot_takes_the_next_us_slot(monkeypatch):
+    slot = schedule.now().replace(second=0, microsecond=0) + dt.timedelta(hours=2)
+    monkeypatch.setattr(schedule, "next_us_slot", lambda current=None: slot)
     calls, _ = _run(monkeypatch, _state("us"))
-    assert calls["scheduled"] == [schedule.next_us_slot([])]
+    assert calls["scheduled"] == [slot]
 
 
 def test_just_render_leaves_the_picker_alone(monkeypatch):
