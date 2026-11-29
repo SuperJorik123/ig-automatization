@@ -98,6 +98,7 @@ from modules.twitter import publisher as tw_publisher  # noqa: E402
 from modules.telegram import branded, bundle, groups, headlines, schedule, spellfix, translator  # noqa: E402
 from modules.telegram import report as reach_report  # noqa: E402
 from modules.telegram import followers as follower_report  # noqa: E402
+from modules.telegram import who  # noqa: E402
 from modules.youtube import shorts_format, uploader as yt_uploader  # noqa: E402
 from modules.instagram import caption as ig_caption, graph as ig_graph  # noqa: E402
 from modules.facebook import poster as fb_poster  # noqa: E402
@@ -275,6 +276,27 @@ def _track(msg):
     if msg is not None and msg.chat.id == CHAT_ID:
         queue_store.track_group_message(CHAT_ID, msg.message_id)
     return msg
+
+
+def _sender(msg) -> dict | None:
+    """Who sent this message into the control group — /who's submitter."""
+    return who.person(getattr(msg, "from_user", None),
+                      getattr(msg, "sender_chat", None))
+
+
+def _log_published(state: dict, platform: str, account: str, *, brand: str = "",
+                   kind: str = "video", media_id=None, headline: str = "") -> None:
+    """One brand/destination x platform that went out → publish_log (/who).
+    Never raises — the post is already up."""
+    try:
+        queue_store.log_publish(
+            platform, account, brand=brand, kind=kind, media_id=media_id,
+            submitter=state.get("submitter"), publisher=state.get("publisher"),
+            scheduled=bool(state.get("scheduled")),
+            bundle_id=(state.get("bundle") or {}).get("id"),
+            headline=headline or state.get("text", ""))
+    except Exception:
+        log.exception("publish log failed for %s %s", platform, account)
 
 
 def _has_video(media: list) -> bool:
@@ -731,7 +753,8 @@ def _prompt_text(state: dict) -> str:
 async def _prompt(msg, text: str, media: list) -> None:
     """Reply to the news message with the channel picker."""
     state = {"text": text, "media": media, "files": [],
-             "sel_tg": set(), "sel_yt": set(), "sel_tw": set(), "sel_em": set()}
+             "sel_tg": set(), "sel_yt": set(), "sel_tw": set(), "sel_em": set(),
+             "submitter": _sender(msg)}
     prompt = _track(await msg.reply_text(_prompt_text(state),
                                          reply_markup=_keyboard(state)))
     _pending[prompt.message_id] = state
@@ -743,7 +766,8 @@ async def _gate(msg, text: str, media: list, files: list | None = None,
     open the plan card instead of the channel picker — "📤 Post as-is" on it
     leads there. State is the same _pending dict, mode-tagged."""
     state = {"text": text, "media": media, "files": list(files or ()),
-             "sel_tg": set(), "sel_yt": set(), "sel_tw": set(), "sel_em": set()}
+             "sel_tg": set(), "sel_yt": set(), "sel_tw": set(), "sel_em": set(),
+             "submitter": _sender(msg)}
     if kind == "video" and not config.LITE:
         bndl = await asyncio.to_thread(queue_store.current_bundle, CHAT_ID)
         if bndl is not None:
@@ -825,6 +849,7 @@ async def _handle_url(msg, text: str) -> None:
         "sel_yt": set(),
         "sel_tw": set(),
         "sel_em": set(),
+        "submitter": _sender(msg),
     }
     if config.LITE and not is_video:
         for path in paths:
@@ -902,6 +927,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         if field == "text" and state.get("mode") in ("publish", "schedule"):
             when = schedule.parse_when(value)
             if when is not None:
+                state["publisher"] = _sender(msg)
                 await _schedule_post(context, state, reply, when, msg)
                 return
             if state["mode"] == "schedule":
@@ -1422,16 +1448,16 @@ async def _on_brand_callback(q, context, state: dict, verb: str) -> None:
         await q.edit_message_text(
             schedule.picker_text(schedule.ticked_labels(
                 state["platforms"], state["sel_platforms"])),
-            reply_markup=schedule.picker_keyboard(taken=_taken_slots()))
+            reply_markup=schedule.picker_keyboard())
         return
 
-    if verb == "us" and state.get("mode") == "publish":
+    if verb == "us" and state.get("mode") in ("publish", "schedule"):
         if not state["sel_platforms"]:
             await q.answer("Pick at least one platform.", show_alert=True)
             return
-        when = schedule.next_us_slot(_taken_slots())
+        when = schedule.next_us_slot()
         if when is None:
-            await q.answer("No free US-evening slot in the next week.",
+            await q.answer("No US time window is configured (US_WINDOWS).",
                            show_alert=True)
             return
         await q.answer()
@@ -1453,8 +1479,7 @@ async def _on_brand_callback(q, context, state: dict, verb: str) -> None:
         why = schedule.check(when)
         if why:
             await q.answer(f"Can't schedule: {why}.", show_alert=True)
-            await q.edit_message_reply_markup(
-                schedule.picker_keyboard(taken=_taken_slots()))
+            await q.edit_message_reply_markup(schedule.picker_keyboard())
             return
         await q.answer()
         await _schedule_post(context, state, q.message, when)
@@ -2127,9 +2152,9 @@ async def _after_render(context, state: dict, prompt) -> None:
         _start_countdown(context.bot, state, prompt)
         return
     if when == "us":
-        slot = schedule.next_us_slot(_taken_slots())
+        slot = schedule.next_us_slot()
         if slot is None:
-            await keep_picker("no free US-evening slot in the next week")
+            await keep_picker("no US time window is configured (US_WINDOWS)")
             return
     else:
         slot = dt.datetime.fromtimestamp(int(when), schedule.TZ)
@@ -2523,6 +2548,7 @@ async def _publish_pairs(message, bot, state: dict) -> None:
     for p in pairs:
         r, b = p["render"], p["render"]["brand"]
         before = len(lines)
+        media_id = None
         try:
             if p["platform"] == "tg":
                 posted, errors, links = await publisher.publish(
@@ -2578,6 +2604,7 @@ async def _publish_pairs(message, bot, state: dict) -> None:
                     drop()
                 if result.get("status") == "success":
                     lines.append(f"✅ {p['label']}")
+                    media_id = result.get("id")
                     if r.get("kind", "video") == "video":
                         await _log_reel(state, b, result.get("id"))
                 else:
@@ -2614,6 +2641,12 @@ async def _publish_pairs(message, bot, state: dict) -> None:
             lines.append(f"❌ {p['label']}: {str(exc)[:200]}")
         if any(line.startswith("❌") for line in lines[before:]):
             failed.add(p["platform"])
+        elif any(line.startswith("✅") for line in lines[before:]):
+            await asyncio.to_thread(
+                _log_published, state, p["platform"],
+                str(b.get(p["platform"]) or ""), brand=b["name"],
+                kind=r.get("kind", "video"), media_id=media_id,
+                headline=r["headline"])
     state["failed_platforms"] = sorted(failed)
 
     if state.get("note"):
@@ -2644,7 +2677,7 @@ _BUNDLE_DIR = os.path.join(config.TG_DATA_DIR, "media", "bundles")
 # caption are made from. The rest (brands, pickers, tasks) is rebuilt.
 _VIDEO_KEYS = ("text", "cap_src", "info", "source", "footage",
                "headline_opts", "headline_pick", "media", "files", "origin",
-               "video_key", "edit")
+               "video_key", "edit", "submitter")
 
 
 def _video_key(state: dict) -> str:
@@ -3012,10 +3045,13 @@ def _unused_files(plan: dict, used: set) -> list:
 
 
 async def _publish_bundle(context, bid: int, message,
-                          start: dt.datetime | None = None) -> None:
-    """🚀 Publish: one scheduled post per account at its timetable slot.
-    `start` is when the timetable begins (🇺🇸 US evening passes the next free
-    US slot); by default BUNDLE_FIRST_POST_S from now."""
+                          start: dt.datetime | None = None,
+                          publisher: dict | None = None,
+                          start_note: str = "") -> None:
+    """🚀 Publish → a time: one scheduled post per account at its timetable
+    slot. `start` is when the timetable begins (+1h/+3h/+6h or the next 🇺🇸
+    slot, `start_note` saying which on the summary); None = ▶ Now, i.e.
+    BUNDLE_FIRST_POST_S from now."""
     if not await asyncio.to_thread(queue_store.claim_bundle, bid, "ready",
                                    "scheduled"):
         return
@@ -3027,8 +3063,8 @@ async def _publish_bundle(context, bid: int, message,
     if start is None:
         start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(
             seconds=config.BUNDLE_FIRST_POST_S)
-    else:
-        notes.append(f"🇺🇸 starts {schedule.us_label(start)}")
+    elif start_note:
+        notes.append(start_note)
     for at, account, vid in plan["slots"]:
         b, r = brands.get(account), plan["renders"][vid][account]
         if b is None:
@@ -3058,6 +3094,7 @@ async def _publish_bundle(context, bid: int, message,
               "renders": [render], "platforms": offered,
               "sel_platforms": set(range(len(offered))),
               "captions": {account: r.get("caption", "")} if r.get("caption") else {},
+              "submitter": vstate.get("submitter"), "publisher": publisher,
               "bundle": {"id": bid, "video_key": vstate.get("video_key", ""),
                          "copy_count": copies.get(vid), "account": account,
                          "video": plan["videos"][vid]["n"]}}
@@ -3129,16 +3166,34 @@ async def _on_bundle_callback(q, context) -> None:
     if verb == "go":
         await _render_bundle(q, context, bid)
     elif verb == "pub":
+        # 🚀 Publish only asks WHEN; the time buttons below publish.
         await q.answer()
-        await _publish_bundle(context, bid, q.message)
+        await q.edit_message_reply_markup(bundle.when_keyboard(bid))
+    elif verb == "back":
+        await q.answer()
+        await q.edit_message_reply_markup(bundle.ready_keyboard(bid))
+    elif verb == "now":
+        await q.answer()
+        await _publish_bundle(context, bid, q.message,
+                              publisher=who.person(q.from_user))
+    elif verb.startswith("d") and verb[1:].isdigit():
+        # +1h / +3h / +6h, made absolute on the tap.
+        when = dt.datetime.now(schedule.TZ) + dt.timedelta(seconds=int(verb[1:]))
+        await q.answer()
+        await _publish_bundle(
+            context, bid, q.message, start=when,
+            publisher=who.person(q.from_user),
+            start_note=f"🕒 starts {schedule.fmt(when)} ({schedule.fmt_in(when)})")
     elif verb == "us":
-        when = schedule.next_us_slot(_taken_slots())
+        when = schedule.next_us_slot()
         if when is None:
-            await q.answer("No free US-evening slot in the next week.",
+            await q.answer("No US time window is configured (US_WINDOWS).",
                            show_alert=True)
             return
         await q.answer()
-        await _publish_bundle(context, bid, q.message, start=when)
+        await _publish_bundle(context, bid, q.message, start=when,
+                              publisher=who.person(q.from_user),
+                              start_note=f"starts {schedule.us_label(when)}")
     elif verb == "rs":
         await _reshuffle_bundle(q, context, bid)
     elif verb == "x":
@@ -3225,6 +3280,30 @@ async def cmd_followers(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await _send_follower_report(msg.chat, note)
 
 
+async def cmd_who(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/who — which Telegram user published what, where and when, from the
+    bot's own publish log (modules/telegram/who.py). `/who 24` = the last
+    24 h, `/who 30d` = 30 days (up to 90 days); default the last 7 days."""
+    msg = update.effective_message
+    hours = who.WINDOW_H
+    arg = (context.args[0].lower() if context.args else "")
+    if arg.endswith("d") and arg[:-1].isdigit():
+        hours = int(arg[:-1]) * 24
+    elif arg.rstrip("h").isdigit():
+        hours = int(arg.rstrip("h"))
+    hours = max(1, min(2160, hours))
+    now = dt.datetime.now(dt.timezone.utc)
+    try:
+        rows = await asyncio.to_thread(queue_store.publishes_since,
+                                       now - dt.timedelta(hours=hours))
+        pages = who.render(rows, now, hours)
+    except Exception as exc:
+        log.error("/who failed: %s", exc)
+        pages = [f"❌ /who failed: {html.escape(str(exc)[:300])}"]
+    for page in pages:
+        _track(await msg.reply_text(page, parse_mode="HTML"))
+
+
 async def _follower_count_job(context) -> None:
     """Daily: store every account's follower count, so the weekly report
     always has a count from 7 days back."""
@@ -3240,6 +3319,7 @@ async def _follower_count_job(context) -> None:
 _MENU = [
     BotCommand("report", "📊 views of every reel of the last 24 h (/report latest, /report 48)"),
     BotCommand("followers", "👥 followers: gained this week + current, every account"),
+    BotCommand("who", "👤 who posted what and when (/who 24 = last 24 h; default 7 days)"),
     BotCommand("bundle", "the open bundle with its buttons"),
     BotCommand("scheduled", "posts waiting to go out"),
 ]
@@ -3360,17 +3440,6 @@ def _remove_files(paths) -> None:
             pass
 
 
-def _taken_slots() -> list:
-    """When the posts already waiting will go out — the 🇺🇸 slot keeps clear
-    of them. A DB hiccup only means the slot may land next to another post."""
-    try:
-        return [r["due_at"] for r in
-                queue_store.scheduled_with_status("pending", "running")]
-    except Exception as exc:
-        log.warning("couldn't read scheduled posts for the US slot: %s", exc)
-        return []
-
-
 async def _schedule_post(context, state: dict, message, when: dt.datetime,
                          reply_msg=None) -> None:
     """Turn an open publish picker into a scheduled post. `message` is the
@@ -3436,6 +3505,7 @@ async def _run_scheduled(bot, sched_id: int) -> None:
     brands = branded.available_brands(config.BRANDS)
     state, missing = schedule.from_payload(row["payload"], brands)
     state["note"] = f"🕒 scheduled #{sched_id}"
+    state["scheduled"] = True
     if missing:
         state["note"] += "\n⚠️ no longer configured, skipped: " + ", ".join(missing)
     try:
@@ -3563,6 +3633,15 @@ async def cmd_scheduled(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         "🕒 scheduled:\n\n" + "\n\n".join(lines)))
 
 
+def _commits(verb: str) -> bool:
+    """A "b:" tap that publishes or schedules the post (🚀 Publish, 🇺🇸, a
+    preset time, or a time from the plan card's 🕒 picker other than
+    🎬 Just render) — the tap /who credits as the publisher."""
+    if verb in ("publish", "us") or verb.startswith("at:"):
+        return True
+    return verb.startswith("w:") and verb != "w:go"
+
+
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle taps on the channel picker and the brand-it flow."""
     q = update.callback_query
@@ -3597,6 +3676,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     data = q.data
+    if data == "submit" or (data.startswith("b:") and _commits(data[2:])):
+        # /who: whoever taps the button that makes it go is the publisher.
+        state["publisher"] = who.person(q.from_user)
 
     if data.startswith("b:"):
         await _on_brand_callback(q, context, state, data[2:])
@@ -3683,11 +3765,15 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             note += "  |  " + " ".join(e.get("label") or e["emoji"] for e in emojis)
         await q.edit_message_text(note + " …")
 
+        kind = state["media"][0]["type"] if state["media"] else "text"
         lines = []
         if dests_tg:
             posted, errors, links = await publisher.publish(
                 context.bot, state["text"], state["media"], dests_tg
             )
+            for chat_id in posted:
+                await asyncio.to_thread(_log_published, state, "tg",
+                                        str(chat_id), kind=kind)
             if posted:
                 # Ordering is blocking HTTP — keep the bot's event loop free.
                 await asyncio.to_thread(reactions.record_posts, posted, links, emojis)
@@ -3701,6 +3787,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             posted, errors = await _post_to_youtube(
                 context.bot, state["text"], state["media"], dests_yt
             )
+            for account in posted:
+                await asyncio.to_thread(_log_published, state, "yt",
+                                        str(account), kind=kind)
             if posted:
                 lines.append("✅ YouTube: " + ", ".join(posted))
             for account, err in errors:
@@ -3710,6 +3799,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             posted, errors = await _post_to_twitter(
                 context.bot, state["text"], state["media"], dests_tw
             )
+            for account in posted:
+                await asyncio.to_thread(_log_published, state, "tw",
+                                        str(account), kind=kind)
             if posted:
                 lines.append("✅ 𝕏: " + ", ".join(posted))
             for account, err in errors:
@@ -3920,6 +4012,7 @@ def main() -> None:
     app.add_handler(CommandHandler("bundle", cmd_bundle, filters=control))
     app.add_handler(CommandHandler("report", cmd_report, filters=control))
     app.add_handler(CommandHandler("followers", cmd_followers, filters=control))
+    app.add_handler(CommandHandler("who", cmd_who, filters=control))
     # Chat filter limits the bot to the control group; ~COMMAND skips /commands.
     app.add_handler(MessageHandler(control & ~filters.COMMAND, on_message))
     app.add_handler(CallbackQueryHandler(on_callback))

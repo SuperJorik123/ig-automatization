@@ -62,12 +62,17 @@ class _Q:
     def __init__(self, message, data=""):
         self.message, self.data = message, data
         self.answers = []
+        self.from_user = types.SimpleNamespace(id=5, username="anna",
+                                               first_name="", last_name="")
 
     async def answer(self, text=None, show_alert=False):
         self.answers.append(text)
 
     async def edit_message_text(self, text, reply_markup=None):
         await self.message.edit_text(text, reply_markup)
+
+    async def edit_message_reply_markup(self, reply_markup=None):
+        await self.message.edit_text(self.message.text, reply_markup)
 
 
 class _JobQueue:
@@ -272,7 +277,7 @@ def test_render_assigns_every_account_and_posts_one_summary(env):
                                    "10 accounts")
     data = [x.callback_data for r in summary.edits[-1][1].inline_keyboard
             for x in r]
-    assert data == [f"u:pub:{b['id']}", f"u:us:{b['id']}", f"u:rs:{b['id']}", f"u:x:{b['id']}"]
+    assert data == [f"u:pub:{b['id']}", f"u:rs:{b['id']}", f"u:x:{b['id']}"]
 
 
 def test_each_videos_captions_come_from_its_own_info_and_headline(env):
@@ -342,27 +347,60 @@ def test_publish_schedules_one_post_per_account_spread_out(env):
     assert "scheduled" in summary.edits[-1][0]
 
 
-def test_publish_is_three_taps_in_total(env):
-    """📦 Bundle, 🎬 Render bundle, 🚀 Publish — the joins and the headline
-    pick are tapless."""
+def test_publish_asks_when_then_now_schedules(env):
+    """📦 Bundle, 🎬 Render bundle, 🚀 Publish, ▶ Now — the joins and the
+    headline pick are tapless; 🚀 alone publishes nothing."""
     b, lines = _start(env, 3)          # tap 1 (+ two tapless joins)
     _render(env, b, lines)             # tap 2
     summary = _summary_msg(env)
     q = _Q(summary, f"u:pub:{b['id']}")
     asyncio.run(news_bot._on_bundle_callback(q, env.ctx))     # tap 3
-    assert len(env.store.scheduled_for_bundle(b["id"], "pending")) == 10
+    assert env.store.scheduled_for_bundle(b["id"], "pending") == []
+    data = [x.callback_data for r in summary.edits[-1][1].inline_keyboard
+            for x in r]
+    assert data == [f"u:now:{b['id']}", f"u:d3600:{b['id']}", f"u:d10800:{b['id']}",
+                    f"u:d21600:{b['id']}", f"u:us:{b['id']}", f"u:back:{b['id']}"]
+    q = _Q(summary, f"u:now:{b['id']}")
+    asyncio.run(news_bot._on_bundle_callback(q, env.ctx))     # tap 4
+    rows = env.store.scheduled_for_bundle(b["id"], "pending")
+    assert len(rows) == 10
+    # /who: whoever tapped the time is every account's publisher.
+    assert {r["payload"]["publisher"]["name"] for r in rows} == {"@anna"}
 
 
-def test_us_evening_starts_the_timetable_at_the_next_us_slot(env, monkeypatch):
+def test_back_returns_to_the_ready_buttons(env):
+    b, lines = _start(env, 3)
+    _render(env, b, lines)
+    summary = _summary_msg(env)
+    asyncio.run(news_bot._on_bundle_callback(_Q(summary, f"u:pub:{b['id']}"), env.ctx))
+    asyncio.run(news_bot._on_bundle_callback(_Q(summary, f"u:back:{b['id']}"), env.ctx))
+    data = [x.callback_data for r in summary.edits[-1][1].inline_keyboard
+            for x in r]
+    assert data == [f"u:pub:{b['id']}", f"u:rs:{b['id']}", f"u:x:{b['id']}"]
+    assert env.store.scheduled_for_bundle(b["id"], "pending") == []
+
+
+def test_a_delay_starts_the_timetable_that_far_ahead(env):
+    from modules.telegram import schedule
+    b, lines = _start(env, 3)
+    _render(env, b, lines)
+    before = schedule.now()
+    q = _Q(_summary_msg(env), f"u:d10800:{b['id']}")
+    asyncio.run(news_bot._on_bundle_callback(q, env.ctx))
+    rows = env.store.scheduled_for_bundle(b["id"], "pending")
+    assert len(rows) == 10
+    first = min(r["due_at"] for r in rows)
+    # due_at is stored to the second
+    assert dt.timedelta(hours=3, seconds=-1) <= first - before < \
+        dt.timedelta(hours=3, minutes=1)
+    assert any(n.startswith("🕒 starts")
+               for n in env.store.get_bundle(b["id"])["plan"]["notes"])
+
+
+def test_us_slot_starts_the_timetable_at_the_next_us_slot(env, monkeypatch):
     from modules.telegram import schedule
     slot = schedule.now().replace(microsecond=0) + dt.timedelta(hours=10)
-    seen = {}
-
-    def fake_next(taken, current=None):
-        seen["taken"] = list(taken)
-        return slot
-
-    monkeypatch.setattr(schedule, "next_us_slot", fake_next)
+    monkeypatch.setattr(schedule, "next_us_slot", lambda current=None: slot)
     b, lines = _start(env, 3)
     _render(env, b, lines)
     q = _Q(_summary_msg(env), f"u:us:{b['id']}")
@@ -370,7 +408,7 @@ def test_us_evening_starts_the_timetable_at_the_next_us_slot(env, monkeypatch):
     rows = env.store.scheduled_for_bundle(b["id"], "pending")
     assert len(rows) == 10
     assert min(r["due_at"] for r in rows) == slot
-    assert any(n.startswith("🇺🇸 starts")
+    assert any(n.startswith("starts 🇺🇸")
                for n in env.store.get_bundle(b["id"])["plan"]["notes"])
 
 

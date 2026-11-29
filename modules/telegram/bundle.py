@@ -302,13 +302,27 @@ def summary_text(bundle_id: int, headlines: dict, slots: list, start,
 
 
 def ready_keyboard(bundle_id: int) -> InlineKeyboardMarkup:
+    # 🚀 Publish opens when_keyboard — it never publishes by itself.
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🚀 Publish", callback_data=f"{NS}:pub:{bundle_id}"),
-         # The whole timetable, starting at the next free US-evening slot
-         # (schedule.next_us_slot) instead of BUNDLE_FIRST_POST_S from now.
-         InlineKeyboardButton("🇺🇸 US evening", callback_data=f"{NS}:us:{bundle_id}")],
+        [InlineKeyboardButton("🚀 Publish", callback_data=f"{NS}:pub:{bundle_id}")],
         [InlineKeyboardButton("🔀 Reshuffle", callback_data=f"{NS}:rs:{bundle_id}"),
          InlineKeyboardButton("✕ Cancel", callback_data=f"{NS}:x:{bundle_id}")]])
+
+
+# When the bundle's timetable starts. The delays travel as "d<seconds>" and are
+# made absolute on the tap; 🇺🇸 is the next minute inside a US window
+# (schedule.next_us_slot), also worked out on the tap.
+WHEN_DELAYS = (("+1h", 3600), ("+3h", 3 * 3600), ("+6h", 6 * 3600))
+
+
+def when_keyboard(bundle_id: int) -> InlineKeyboardMarkup:
+    """▶ Now / +1h / +3h / +6h / 🇺🇸 US time slot / ⬅ Back."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("▶ Now", callback_data=f"{NS}:now:{bundle_id}")]
+        + [InlineKeyboardButton(label, callback_data=f"{NS}:d{secs}:{bundle_id}")
+           for label, secs in WHEN_DELAYS],
+        [InlineKeyboardButton("🇺🇸 US time slot", callback_data=f"{NS}:us:{bundle_id}")],
+        [InlineKeyboardButton("⬅ Back", callback_data=f"{NS}:back:{bundle_id}")]])
 
 
 def scheduled_keyboard(bundle_id: int) -> InlineKeyboardMarkup:

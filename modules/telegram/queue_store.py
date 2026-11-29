@@ -180,6 +180,29 @@ def init() -> None:
                    count    INTEGER NOT NULL,
                    PRIMARY KEY(day, brand, platform))"""
         )
+        # Who posted what, when (/who — modules/telegram/who.py): one row per
+        # (brand or destination) x platform that went out. `submitter` sent
+        # the media into the control group, `publisher` tapped the button
+        # that made it go (🚀 Publish / a time / 🇺🇸 / the as-is ✅ Submit).
+        c.execute(
+            """CREATE TABLE IF NOT EXISTS publish_log(
+                   id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                   posted_at      TEXT NOT NULL, -- UTC ISO
+                   brand          TEXT,          -- "" for an as-is destination
+                   platform       TEXT NOT NULL, -- tg|yt|tw|ig|fb
+                   account        TEXT,
+                   kind           TEXT,          -- video|photo|text
+                   media_id       TEXT,          -- IG media id (joins reel_log)
+                   submitter_id   INTEGER,
+                   submitter_name TEXT,
+                   publisher_id   INTEGER,
+                   publisher_name TEXT,
+                   scheduled      INTEGER NOT NULL DEFAULT 0,
+                   bundle_id      INTEGER,
+                   headline       TEXT)"""
+        )
+        c.execute("CREATE INDEX IF NOT EXISTS idx_publish_log_at "
+                  "ON publish_log(posted_at)")
         sched_cols = {r["name"] for r in c.execute("PRAGMA table_info(scheduled)")}
         if "bundle_id" not in sched_cols:
             c.execute("ALTER TABLE scheduled ADD COLUMN bundle_id INTEGER")
@@ -597,6 +620,57 @@ def reels_since(since: datetime) -> list[dict]:
         rows = c.execute("SELECT * FROM reel_log WHERE posted_at>=? ORDER BY id",
                          (since.astimezone(timezone.utc).isoformat(timespec="seconds"),))
         return [_reel(r) for r in rows]
+
+
+# --------------------------------------------------------------------------- #
+# publish log (who posted what — /who)                                        #
+# --------------------------------------------------------------------------- #
+
+def log_publish(platform: str, account: str, *, brand: str = "",
+                kind: str = "video", media_id: str | None = None,
+                submitter: dict | None = None, publisher: dict | None = None,
+                scheduled: bool = False, bundle_id: int | None = None,
+                headline: str = "") -> int:
+    """One brand/destination x platform that went out. `submitter` /
+    `publisher` are {"id": int, "name": str} (who.person) or None."""
+    sub, pub = submitter or {}, publisher or {}
+    with _conn() as c:
+        return c.execute(
+            "INSERT INTO publish_log(posted_at, brand, platform, account, kind,"
+            " media_id, submitter_id, submitter_name, publisher_id,"
+            " publisher_name, scheduled, bundle_id, headline)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (_now(), brand or "", platform, account or "", kind,
+             str(media_id) if media_id else None, sub.get("id"),
+             sub.get("name"), pub.get("id"), pub.get("name"),
+             1 if scheduled else 0, bundle_id,
+             (headline or "")[:300])).lastrowid
+
+
+def publishes_since(since: datetime) -> list[dict]:
+    """publish_log rows since `since`, oldest first, each with `views`: the
+    IG reel's latest stored views from reel_log (72 h, else 24 h), else
+    None — the other platforms aren't measured per post here."""
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT p.*, r.insights_24h AS i24, r.insights_72h AS i72 "
+            "FROM publish_log p LEFT JOIN reel_log r ON p.platform='ig' "
+            "AND p.media_id IS NOT NULL AND r.media_id=p.media_id "
+            "WHERE p.posted_at>=? ORDER BY p.id",
+            (since.astimezone(timezone.utc).isoformat(timespec="seconds"),))
+        out = []
+        for row in rows:
+            d = dict(row)
+            views = None
+            for key in ("i72", "i24"):
+                raw = d.pop(key)
+                ins = json.loads(raw) if raw else None
+                if views is None and isinstance(ins, dict) and \
+                        isinstance(ins.get("views"), (int, float)):
+                    views = ins["views"]
+            d["views"] = views
+            out.append(d)
+        return out
 
 
 # --------------------------------------------------------------------------- #
