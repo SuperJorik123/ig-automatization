@@ -53,10 +53,17 @@ explaining one story). Below are many short story titles, one per line, as `id |
 
 """ + _LENS + """
 
-This is only a FIRST SCREEN: be lenient. When in doubt KEEP anything about laws, courts, government
-decisions, the economy, geopolitics or celebrities — a dull title can hide a huge story; a stricter check
-follows. Drop only what is clearly worthless to an American (foreign domestic politics with no effect,
-routine war updates, ads, local trivia abroad, spam, a post that says nothing).
+This is a FIRST SCREEN, but a real one: a deep check costs money, so keep only titles that could be a
+story people would TALK ABOUT today — usually a small minority of the list (often 5-15 %%).
+KEEP when in doubt: laws, bills, court rulings, executive orders, agency or government decisions,
+anything that moves prices / jobs / taxes / markets, geopolitics that touches the US — a dull title can
+hide a huge story. KEEP celebrity stories with CONFLICT or SCANDAL: accusations, feuds, beefs, lawsuits,
+arrests, breakups, call-outs.
+DROP: soft features and lifestyle (shopping, sales, deals, recipes, how-to, wellness tips), interviews and
+"reflects on" / "opens up about" pieces, anniversaries and retrospectives, TV show recaps, reviews,
+routine celebrity life (pregnancies, outfits, vacations) without conflict, sports results, foreign
+domestic politics with no effect on the US, routine war updates, ads, local trivia, spam, posts that say
+nothing.
 
 Answer ONLY with JSON: {"keep": [{"id": <id>, "topic": one of %s}, ...]}""" % json.dumps(TOPICS)
 
