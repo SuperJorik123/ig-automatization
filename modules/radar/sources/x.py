@@ -1,17 +1,20 @@
-"""X (Twitter) video posts from the accounts in x_accounts.json — read by SPARE
-X accounts on shifts, at a human pace.
+"""X (Twitter) media posts from the accounts in x_accounts.json — read by SPARE
+X accounts on shifts, at a human pace. Videos feed 🎬 video alerts; photo
+tweets (since 2026-11-30, same one search) feed 📰 stories.
 
 How it reads (2026-11-27, X's new web app): ONE search request per check —
-`(from:a OR from:b …) filter:native_video`, "Latest" — the same GraphQL call
+`(from:a OR from:b …) filter:media`, "Latest" — the same GraphQL call
 x.com's search page makes (`postListQuery`, a persisted query id), sent with
 a spare account's cookies (auth_token + ct0) and the public web bearer, over
-curl_cffi as Chrome. Only video tweets come back, newest first, from every
+curl_cffi as Chrome. Only media tweets come back, newest first, from every
 watched account at once, so no X List has to exist. X allows 50 of these per
 15 minutes; a check every ~12 minutes is nowhere near it.
 
 The search reply carries no media, so each NEW tweet is looked up once on
 X's public embed service (cdn.syndication.twimg.com — no account, no
-cookies): thumbnail (for the AI label), duration, and the video's media id.
+cookies): video or photos, thumbnail (for the AI label), duration, and the
+video's media id. When that lookup fails the tweet is taken as a video (the
+old behaviour — the search used to return only videos).
 A media id is a snowflake — its upload time is in it — so a tweet re-posting
 a video uploaded days ago is flagged as an old clip without another request.
 
@@ -59,6 +62,7 @@ SEARCH_URL = "https://x.com/i/api/graphql/{id}/" + SEARCH_NAME
 EMBED_URL = "https://cdn.syndication.twimg.com/tweet-result"
 TWITTER_EPOCH_MS = 1288834974657
 QUERY_MAX_CHARS = 450          # X refuses very long search queries
+MEDIA_FILTER = "filter:media"  # videos AND photos (filter:native_video until 2026-11-30)
 EMBED_PAUSE_S = 1.5
 
 # Rhythm constants (minutes unless noted) — see the module docstring.
@@ -141,7 +145,7 @@ def enabled() -> bool:
 
 
 def queries(handles: list) -> list:
-    """`(from:a OR from:b …) filter:native_video`, split so none is too long."""
+    """`(from:a OR from:b …) filter:media`, split so none is too long."""
     out, cur = [], []
     for h in handles:
         trial = cur + [h]
@@ -155,7 +159,7 @@ def queries(handles: list) -> list:
 
 
 def _query(handles: list) -> str:
-    return "(" + " OR ".join(f"from:{h}" for h in handles) + ") filter:native_video"
+    return "(" + " OR ".join(f"from:{h}" for h in handles) + ") " + MEDIA_FILTER
 
 
 # --- when: one human-like rhythm per account ---------------------------------------
@@ -403,8 +407,9 @@ def _embed_token(tweet_id: str) -> str:
 
 
 def media(tweet_id: str) -> dict:
-    """{thumb, duration, media_time} from the public embed service — {} on
-    any trouble (the alert just goes without a thumbnail). No account."""
+    """{video, thumb, duration, media_time, photos} from the public embed
+    service — {} on any trouble (taken as a video, without a thumbnail). No
+    account."""
     from curl_cffi import requests as cffi
     try:
         r = cffi.get(EMBED_URL, params={"id": tweet_id, "lang": "en",
@@ -419,21 +424,29 @@ def media(tweet_id: str) -> dict:
 
 
 def embed_media(d: dict) -> dict:
-    for m in d.get("mediaDetails") or []:
+    details = d.get("mediaDetails") or []
+    for m in details:
         if m.get("type") not in ("video", "animated_gif"):
             continue
         mid = m.get("id_str") or ""
         if not mid:
             found = re.search(r"/(\d{15,})/", m.get("media_url_https") or "")
             mid = found.group(1) if found else ""
-        return {"thumb": m.get("media_url_https") or "",
+        return {"video": True, "thumb": m.get("media_url_https") or "",
                 "duration": ((m.get("video_info") or {}).get("duration_millis") or 0) / 1000,
-                "media_time": snowflake_time(mid) if mid else 0.0}
+                "media_time": snowflake_time(mid) if mid else 0.0, "photos": []}
+    photos = [m["media_url_https"] for m in details
+              if m.get("type") == "photo" and str(m.get("media_url_https") or "").startswith("https://")]
+    if photos:
+        return {"video": False, "thumb": photos[0], "duration": 0.0, "media_time": 0.0,
+                "photos": photos[:4]}
     return {}
 
 
 def to_item(tw: dict, med: dict) -> Item:
     metrics = {"likes": tw["likes"], "reposts": tw["reposts"], "views": tw["views"]}
+    video = med.get("video", True)       # lookup failed = a video, as before
+    photos = [] if video else list(med.get("photos") or [])
     mt = med.get("media_time") or 0
     if mt and tw["time"] - mt > S.X_STALE_H * 3600:
         metrics["old_clip"] = int(mt)        # the video was uploaded long before
@@ -443,10 +456,12 @@ def to_item(tw: dict, med: dict) -> Item:
         time=tw["time"],
         text=tw["text"],
         link=f"https://x.com/{tw['handle'] or 'i'}/status/{tw['id']}",
-        has_video=True,
+        has_video=video,
+        n_photos=len(photos),
         duration=float(med.get("duration") or 0),
         metrics=metrics,
-        thumb=med.get("thumb") or None,
+        ref={"photo_urls": photos},
+        thumb=(med.get("thumb") or None) if video else None,
     )
 
 
@@ -456,7 +471,7 @@ _seen: dict = {}       # tweet id -> first seen (in memory: the DB dedupes anywa
 
 def check_feed(account: str, handles: list, now: float | None = None,
                search_fn=None, media_fn=None, sess=None, pause=time.sleep) -> list:
-    """Blocking. One look at the feed by `account`: the new video tweets under
+    """Blocking. One look at the feed by `account`: the new media tweets under
     X_MAX_AGE_H as Items. Raises AccountRefused / QueryGone / RuntimeError."""
     now = now or time.time()
     search_fn = search_fn or search

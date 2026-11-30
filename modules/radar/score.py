@@ -1,8 +1,8 @@
 """Incident score 0-100+ — pure rules on top of the AI's `newsworthy`.
 
-Only incidents WITH a video (or a hazard) ever alert; a text-only story shows
-up through spikes instead. Whether one alerts is `passes` — the AI's verdict;
-`score` only ranks (briefing order, the number on the alert). Every Telegram
+Only incidents WITH a video (or a hazard) ever get a VIDEO alert; a story
+without one can get a 📰 story alert instead (story.py — its own gate).
+Whether a video alerts is `passes` — the AI's verdict; `score` only ranks (briefing order, the number on the alert). Every Telegram
 video arrives fresh and as a video, so those +20 used to be free points that
 let talking heads through (2026-11-23).
 """

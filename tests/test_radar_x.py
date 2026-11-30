@@ -46,9 +46,9 @@ def test_queries_split_when_long():
     hs = [f"account{i:02d}" for i in range(40)]
     qs = x.queries(hs)
     assert len(qs) > 1 and all(len(q) <= x.QUERY_MAX_CHARS for q in qs)
-    assert all(q.endswith("filter:native_video") for q in qs)
+    assert all(q.endswith("filter:media") for q in qs)
     assert sum(q.count("from:") for q in qs) == 40
-    assert x.queries(["a", "b"]) == ["(from:a OR from:b) filter:native_video"]
+    assert x.queries(["a", "b"]) == ["(from:a OR from:b) filter:media"]
 
 
 def test_overnight_window_ends_next_day():

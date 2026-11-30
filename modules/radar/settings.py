@@ -51,7 +51,7 @@ DB_PATH = os.path.join(DATA_DIR, "radar.db")
 CHANNELS_FILE = _str("RADAR_CHANNELS_FILE", os.path.join(HERE, "channels.json"))
 CALENDAR_FILE = _str("RADAR_CALENDAR_FILE", os.path.join(HERE, "calendar.json"))
 
-# --- AI labelling (OpenRouter) ---------------------------------------------
+# --- AI labelling of VIDEOS (OpenRouter) -----------------------------------
 OPENROUTER_API_KEY = _str("OPENROUTER_API_KEY")
 LABEL_MODEL = _str("RADAR_LABEL_MODEL", "google/gemini-2.5-flash")
 AI_MAX_PER_DAY = _int("RADAR_AI_MAX_PER_DAY", 400)  # 0 = no AI, rules only
@@ -75,16 +75,35 @@ US_BONUS = _int("RADAR_US_BONUS", 10)
 # forwarding; bigger ones are linked.
 MAX_COPY_MB = _int("RADAR_MAX_COPY_MB", 50)
 
-# --- Clustering + spikes ----------------------------------------------------
+# --- Clustering ---------------------------------------------------------------
 # A story keeps one alert (edited as it grows) for this long after its last
 # post — 3 h split the Poland missile / Benghazi / Sinaloa stories in 10+.
 CLUSTER_WINDOW_H = _int("RADAR_CLUSTER_WINDOW_H", 12)
-SPIKE_WINDOW_H = _int("RADAR_SPIKE_WINDOW_H", 2)
-SPIKE_RATIO = _int("RADAR_SPIKE_RATIO", 3)
-SPIKE_MIN_HITS = _int("RADAR_SPIKE_MIN_HITS", 6)
-SPIKE_MIN_SOURCES = _int("RADAR_SPIKE_MIN_SOURCES", 3)
-SPIKE_COOLDOWN_H = _int("RADAR_SPIKE_COOLDOWN_H", 3)
-SPIKE_CHECK_S = _int("RADAR_SPIKE_CHECK_S", 300)
+
+# --- 📰 Story alerts (story.py; docs/RADAR_PLAN.md §11, owner 2026-11-30) ----
+# on = alert in the group, log = check and log what WOULD alert (dry run),
+# off = no story checking at all.
+STORIES = _str("RADAR_STORIES", "on").lower()
+STORY_TRIAGE_S = _int("RADAR_STORY_TRIAGE_S", 600)       # how often stories are looked at
+STORY_TRIAGE_MAX = _int("RADAR_STORY_TRIAGE_MAX", 50)    # incident titles per triage call
+STORY_TRIAGE_MODEL = _str("RADAR_STORY_TRIAGE_MODEL", "google/gemini-2.5-flash")
+STORY_MODEL = _str("RADAR_STORY_MODEL", "google/gemini-2.5-flash")
+# Topics whose deep check searches the web (the post says WHAT passed, not
+# what it means for people). The model gets ":online" on OpenRouter.
+STORY_SEARCH_TOPICS = set(_list("RADAR_STORY_SEARCH_TOPICS", "politics,law,economy"))
+STORY_MIN = _int("RADAR_STORY_MIN", 80)                  # story_worthy to alert
+STORY_FRESH_H = float(_str("RADAR_STORY_FRESH_H", "3"))  # "latest": first seen this recently
+STORY_EXCEPTIONAL = _int("RADAR_STORY_EXCEPTIONAL", 90)  # this good may be older…
+STORY_MAX_AGE_H = float(_str("RADAR_STORY_MAX_AGE_H", "48"))  # …up to this old
+STORY_RECHECK_M = _int("RADAR_STORY_RECHECK_M", 30)      # a growing story re-checked at most this often
+STORY_AI_MAX_PER_DAY = _int("RADAR_STORY_AI_MAX_PER_DAY", 200)  # deep checks (triage not counted)
+STORY_CHECK_PHOTOS = _int("RADAR_STORY_CHECK_PHOTOS", 3)  # photos the deep check looks at
+STORY_MAX_PHOTOS = _int("RADAR_STORY_MAX_PHOTOS", 10)    # photos brought into the group per alert
+
+# --- News websites (sources/news.py) — RSS, no account ------------------------
+NEWS_SITES_FILE = _str("RADAR_NEWS_SITES_FILE", os.path.join(HERE, "news_sites.json"))
+NEWS_POLL_S = _int("RADAR_NEWS_POLL_S", 600)
+NEWS_MAX_AGE_H = _int("RADAR_NEWS_MAX_AGE_H", 6)
 
 # --- Reddit -----------------------------------------------------------------
 REDDIT_SUBS = _list("RADAR_REDDIT_SUBS", ",".join([

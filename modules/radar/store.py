@@ -2,9 +2,8 @@
 
 items      — every post/hazard seen (deduped by source + ext_id)
 incidents  — groups of items about the same event; what an alert is about
-term_hits  — word counts per hour and source, the spike baseline
-spikes     — when a word last spiked (cooldown)
-ai_calls   — labelling calls per day (the budget)
+ai_calls   — AI calls per day (the budgets: `YYYY-MM-DD` video labels,
+             `story:YYYY-MM-DD` story deep checks, `storycap:…` the cap notice)
 alerts     — when alerts went out (the hourly runaway guard)
 
 Everything older than KEEP_DAYS is pruned daily.
@@ -16,11 +15,30 @@ import time
 
 KEEP_DAYS = 8
 
+# Columns added after a DB was first made: (table, column, type). The story
+# ones are also in _SCHEMA below, for a fresh DB.
+_ADDED = [
+    ("incidents", "sent", "REAL DEFAULT 0"),            # 📤 Send to bot
+    ("items", "n_photos", "INTEGER DEFAULT 0"),         # 📰 stories (2026-11-30)
+    ("incidents", "triage_sources", "INTEGER DEFAULT 0"),   # sources when last triaged
+    ("incidents", "triage_keep", "INTEGER DEFAULT 0"),
+    ("incidents", "story_topic", "TEXT DEFAULT ''"),
+    ("incidents", "story_checked", "REAL DEFAULT 0"),
+    ("incidents", "story_sources", "INTEGER DEFAULT 0"),    # sources at the last deep check
+    ("incidents", "story_label", "TEXT"),
+    ("incidents", "story_score", "INTEGER DEFAULT 0"),
+    ("incidents", "story_msg_id", "INTEGER"),
+    ("incidents", "story_alerted_at", "REAL"),
+    ("incidents", "story_alerted_sources", "INTEGER DEFAULT 0"),
+    ("incidents", "story_photo_items", "TEXT DEFAULT ''"),  # item ids whose photos are in the group
+    ("incidents", "story_ignored", "TEXT DEFAULT ''"),
+]
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (
     id INTEGER PRIMARY KEY,
     source TEXT, ext_id TEXT, time REAL, seen REAL, text TEXT, link TEXT,
-    kind TEXT, has_video INTEGER, media_size INTEGER, duration REAL,
+    kind TEXT, has_video INTEGER, media_size INTEGER, duration REAL, n_photos INTEGER DEFAULT 0,
     place TEXT, country TEXT, metrics TEXT, ref TEXT, label TEXT,
     processed INTEGER DEFAULT 0, incident_id INTEGER,
     UNIQUE(source, ext_id)
@@ -36,15 +54,23 @@ CREATE TABLE IF NOT EXISTS incidents (
     english TEXT DEFAULT '',
     alert_msg_id INTEGER, alerted_at REAL, alerted_sources INTEGER DEFAULT 0,
     alerted_videos INTEGER DEFAULT 0,
-    watch INTEGER DEFAULT 0, ignored TEXT DEFAULT '', sent REAL DEFAULT 0
+    watch INTEGER DEFAULT 0, ignored TEXT DEFAULT '', sent REAL DEFAULT 0,
+    triage_sources INTEGER DEFAULT 0,
+    triage_keep INTEGER DEFAULT 0,
+    story_topic TEXT DEFAULT '',
+    story_checked REAL DEFAULT 0,
+    story_sources INTEGER DEFAULT 0,
+    story_label TEXT,
+    story_score INTEGER DEFAULT 0,
+    story_msg_id INTEGER,
+    story_alerted_at REAL,
+    story_alerted_sources INTEGER DEFAULT 0,
+    story_photo_items TEXT DEFAULT '',
+    story_ignored TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS incidents_updated ON incidents(updated);
-CREATE TABLE IF NOT EXISTS term_hits (
-    term TEXT, hour INTEGER, source TEXT, n INTEGER,
-    PRIMARY KEY (term, hour, source)
-);
-CREATE INDEX IF NOT EXISTS term_hits_hour ON term_hits(hour);
-CREATE TABLE IF NOT EXISTS spikes (term TEXT PRIMARY KEY, at REAL);
+DROP TABLE IF EXISTS term_hits;
+DROP TABLE IF EXISTS spikes;
 CREATE TABLE IF NOT EXISTS ai_calls (day TEXT PRIMARY KEY, n INTEGER);
 CREATE TABLE IF NOT EXISTS alerts (at REAL, incident_id INTEGER);
 """
@@ -57,9 +83,10 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(_SCHEMA)
-        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(incidents)")}
-        if "sent" not in cols:      # DBs from before 📤 Send to bot
-            self.db.execute("ALTER TABLE incidents ADD COLUMN sent REAL DEFAULT 0")
+        for table, col, typ in _ADDED:      # older DBs migrate in place
+            cols = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
         self.db.commit()
 
     # --- items --------------------------------------------------------------
@@ -69,11 +96,11 @@ class Store:
         now = now or time.time()
         cur = self.db.execute(
             "INSERT OR IGNORE INTO items (source, ext_id, time, seen, text, link, kind,"
-            " has_video, media_size, duration, place, country, metrics, ref)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " has_video, media_size, duration, n_photos, place, country, metrics, ref)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (it.source, it.ext_id, it.time, now, it.text, it.link, it.kind,
-             int(it.has_video), it.media_size, it.duration, it.place, it.country,
-             json.dumps(it.metrics), json.dumps(it.ref)))
+             int(it.has_video), it.media_size, it.duration, int(it.n_photos or 0),
+             it.place, it.country, json.dumps(it.metrics), json.dumps(it.ref)))
         if cur.rowcount:
             self.db.commit()
             return cur.lastrowid, True
@@ -105,11 +132,6 @@ class Store:
             " AND incident_id IS NOT NULL ORDER BY seen DESC LIMIT 1",
             (media_size, since)).fetchone()
         return row["incident_id"] if row else None
-
-    def recent_texts(self, term: str, since: float, limit: int = 4) -> list:
-        return self.db.execute(
-            "SELECT source, text, link FROM items WHERE seen>=? AND lower(text) LIKE ?"
-            " ORDER BY seen DESC LIMIT ?", (since, f"%{term}%", limit)).fetchall()
 
     # --- incidents ----------------------------------------------------------
     def new_incident(self, now: float, kind: str, tokens: set, fields: dict) -> int:
@@ -147,37 +169,20 @@ class Store:
         return self.db.execute("SELECT * FROM incidents WHERE alert_msg_id=?",
                                (msg_id,)).fetchone()
 
-    # --- spikes -------------------------------------------------------------
-    def add_terms(self, terms, hour: int, source: str):
-        self.db.executemany(
-            "INSERT INTO term_hits (term, hour, source, n) VALUES (?,?,?,1)"
-            " ON CONFLICT(term, hour, source) DO UPDATE SET n=n+1",
-            [(t, hour, source) for t in terms])
-        self.db.commit()
-
-    def term_window(self, from_hour: int) -> list:
-        """Per term since `from_hour`: hits and distinct sources."""
+    def story_candidates(self, since: float) -> list:
+        """Post incidents created since `since` the owner hasn't closed as a story."""
         return self.db.execute(
-            "SELECT term, SUM(n) AS hits, COUNT(DISTINCT source) AS sources"
-            " FROM term_hits WHERE hour>=? GROUP BY term", (from_hour,)).fetchall()
+            "SELECT * FROM incidents WHERE kind='post' AND created>=? AND story_ignored=''"
+            " ORDER BY updated DESC", (since,)).fetchall()
 
-    def term_baseline(self, term: str, from_hour: int, to_hour: int) -> int:
-        row = self.db.execute(
-            "SELECT COALESCE(SUM(n),0) AS n FROM term_hits WHERE term=? AND hour>=?"
-            " AND hour<?", (term, from_hour, to_hour)).fetchone()
-        return row["n"]
+    def incident_by_story(self, msg_id: int):
+        return self.db.execute("SELECT * FROM incidents WHERE story_msg_id=?",
+                               (msg_id,)).fetchone()
 
-    def first_hour(self):
-        row = self.db.execute("SELECT MIN(hour) AS h FROM term_hits").fetchone()
-        return row["h"]
-
-    def spike_at(self, term: str):
-        row = self.db.execute("SELECT at FROM spikes WHERE term=?", (term,)).fetchone()
-        return row["at"] if row else None
-
-    def mark_spike(self, term: str, now: float):
-        self.db.execute("INSERT OR REPLACE INTO spikes (term, at) VALUES (?,?)", (term, now))
-        self.db.commit()
+    def top_stories(self, since: float, limit: int = 5) -> list:
+        return self.db.execute(
+            "SELECT * FROM incidents WHERE story_alerted_at>=? AND story_ignored=''"
+            " ORDER BY story_score DESC LIMIT ?", (since, limit)).fetchall()
 
     # --- budget / alert guard ----------------------------------------------
     def ai_calls(self, day: str) -> int:
@@ -207,6 +212,5 @@ class Store:
         cut = now - KEEP_DAYS * 86400
         self.db.execute("DELETE FROM items WHERE seen<?", (cut,))
         self.db.execute("DELETE FROM incidents WHERE updated<?", (cut,))
-        self.db.execute("DELETE FROM term_hits WHERE hour<?", (int(cut // 3600),))
         self.db.execute("DELETE FROM alerts WHERE at<?", (cut,))
         self.db.commit()
