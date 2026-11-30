@@ -1,4 +1,7 @@
-"""Reddit video posts under REDDIT_MAX_AGE_H old, with LIVE upvotes.
+"""Reddit posts under REDDIT_MAX_AGE_H old, with LIVE upvotes: videos (🎬
+video alerts) and — since 2026-11-30 — image, gallery and link posts (📰
+stories; a link to a news article is a story signal). Self (text-only) posts
+are left out.
 
 Reddit closed its public API to new apps (Oct 2026) and blocks subreddit
 listings (new / rising / hot) to anything that isn't its own app — even a
@@ -9,7 +12,7 @@ they just don't need the listings:
      Reddit archive that picks new posts up within minutes. One request per
      sub, posts since `now - REDDIT_MAX_AGE_H`. Its upvotes are the ones it
      saw at intake (a fresh post reads 1), so they are never used.
-  2. LIVE — the VIDEO posts only (Arctic Shift knows each post's link), one
+  2. LIVE — the posts kept above (Arctic Shift knows each post's link), one
      Reddit /comments/<id>.json request each — the only lookup Reddit still
      answers (/api/info.json and /by_id/ are 403 too, tested 2026-11-23) —
      sent with the cookies of SPARE Reddit accounts — one Netscape
@@ -108,6 +111,35 @@ def is_video(d: dict) -> bool:
                 or any(dom in (d.get("domain") or "") for dom in _VIDEO_DOMAINS))
 
 
+def is_media(d: dict) -> bool:
+    """Worth a live read: a video, an image / gallery, or a link out (an
+    article). Not a self post."""
+    if is_video(d):
+        return True
+    if d.get("is_self") or (d.get("domain") or "").startswith("self."):
+        return False
+    return bool(d.get("is_gallery") or d.get("post_hint") in ("image", "link")
+                or d.get("url_overridden_by_dest") or d.get("url"))
+
+
+def photo_urls(d: dict, limit: int = 10) -> list:
+    """The post's pictures, biggest version: a gallery's images in order, an
+    image post's image, a link post's preview (the article's own picture)."""
+    meta = d.get("media_metadata") or {}
+    out = []
+    order = [g.get("media_id") for g in ((d.get("gallery_data") or {}).get("items") or [])]
+    for mid in order or list(meta):
+        m = meta.get(mid) or {}
+        u = (m.get("s") or {}).get("u") or (m.get("s") or {}).get("gif") or ""
+        if m.get("e") == "Image" and u.startswith("https://"):
+            out.append(u.replace("&amp;", "&"))
+    if not out and not is_video(d):
+        u = _thumb(d)
+        if u:
+            out.append(u.replace("&amp;", "&"))
+    return out[:limit]
+
+
 def _thumb(d: dict) -> str:
     try:
         return d["preview"]["images"][0]["source"]["url"]
@@ -118,7 +150,7 @@ def _thumb(d: dict) -> str:
 
 # --- 1. find ------------------------------------------------------------------
 def recent(now: float) -> list:
-    """Arctic Shift's records of every VIDEO post in REDDIT_SUBS younger than
+    """Arctic Shift's records of every media post in REDDIT_SUBS younger than
     REDDIT_MAX_AGE_H. A sub that fails is skipped (logged); all failing raises."""
     after = int(now - S.REDDIT_MAX_AGE_H * 3600)
     posts, errors = {}, []
@@ -130,7 +162,7 @@ def recent(now: float) -> list:
                              headers={"User-Agent": S.USER_AGENT}, timeout=30)
             r.raise_for_status()
             for p in r.json().get("data") or []:
-                if p.get("id") and is_video(p):
+                if p.get("id") and is_media(p):
                     posts[str(p["id"])] = p
         except Exception as exc:
             errors.append(f"{sub}: {exc}")
@@ -202,28 +234,36 @@ def live(ids: list, now: float) -> dict:
 
 
 def parse(listing: dict, now: float) -> list:
-    """Video posts younger than REDDIT_MAX_AGE_H as Items."""
+    """Media posts (video / image / gallery / link) younger than REDDIT_MAX_AGE_H as Items."""
     out = []
     for child in (listing.get("data") or {}).get("children", []):
         d = child.get("data") or {}
         created = float(d.get("created_utc") or 0)
         age_min = max((now - created) / 60, 1.0)
-        if not created or age_min > S.REDDIT_MAX_AGE_H * 60 or not is_video(d):
+        if not created or age_min > S.REDDIT_MAX_AGE_H * 60 or not is_media(d):
             continue
         if d.get("removed_by_category"):
             continue                       # removed by mods / Reddit
         ups = int(d.get("ups") or d.get("score") or 0)
+        video = is_video(d)
+        photos = photo_urls(d)
+        text = d.get("title") or ""
+        out_url = d.get("url_overridden_by_dest") or ""
+        if not video and out_url and "reddit.com" not in out_url and "redd.it" not in out_url:
+            text += "\n" + out_url              # the article it links to
         out.append(Item(
             source=f"reddit:{d.get('subreddit', '?')}",
             ext_id=str(d.get("id")),
             time=created,
-            text=d.get("title") or "",
+            text=text,
             link="https://www.reddit.com" + (d.get("permalink") or ""),
-            has_video=True,
+            has_video=video,
+            n_photos=len(photos),
+            ref={"photo_urls": photos},
             metrics={"ups": ups, "velocity": round(ups / age_min, 2),
                      "comments": int(d.get("num_comments") or 0),
                      "nsfw": bool(d.get("over_18"))},
-            thumb=_thumb(d),
+            thumb=_thumb(d) if video else None,
         ))
     return out
 

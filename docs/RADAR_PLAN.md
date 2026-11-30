@@ -178,3 +178,101 @@ After 2 weeks, measured from the radar's own log:
 5. **World or mostly US?** — affects channels, subs and the score's US bonus.
 6. **Monthly budget** for AI labelling (and later X / speech-to-text).
 7. **The channel list** — I draft it, you strike what you don't want.
+
+## 11. Story alerts — carousel material (agreed and built 2026-11-30)
+
+Built as `modules/radar/story.py` (prompts, parsing, gate), `pipeline.check_stories`,
+`sources/news.py`, the photo handling in each source, and `tests/test_radar_story.py`.
+`RADAR_STORIES=log` is the dry run (logged, not sent).
+
+Video alerts answer "is this clip a reel?". Story alerts answer "is this a NEWS
+STORY an American would want explained on a carousel?" — latest, or extremely
+interesting. Still alerts only: the radar never posts; what happens after the
+alert (slides, publishing) is decided later and is out of scope here.
+
+### 11.1 Spikes are removed
+
+`spikes.py`, the `spikes` job, `pipeline.check_spikes`, `alert.spike_text`, the
+`term_hits` / `spikes` tables, `RADAR_SPIKE_*` and their tests all go. The
+story checker replaces them. Grouping (`cluster.py`) stays — stories are built
+on incidents.
+
+### 11.2 Sources
+
+- **Telegram** — text, photo and album posts stop being thrown away (photo refs
+  kept like video refs).
+- **Reddit** — image, gallery and link posts from the SAME subs (sub list
+  unchanged). A link to a news article counts as a story signal.
+- **X** — the one search per look goes from `filter:native_video` to
+  `filter:media` (videos + photos, no extra request). Watch whether video
+  coverage per page drops; if it does, a second search is the fallback.
+- **News websites** — new source type `news:<site>` via RSS (title, summary,
+  image, time; no account). Site list in a JSON file like `channels.json`;
+  the owner picks the sites later.
+- Hazards unchanged.
+
+### 11.3 Flow
+
+1. **Stage A — batch triage** every `RADAR_STORY_TRIAGE_S` (600 s): ONE cheap
+   call (`RADAR_STORY_TRIAGE_MODEL`, gemini-2.5-flash) with the titles of every
+   new/grown incident → which could matter to an American. **Lenient**: when in
+   doubt keep anything about laws, courts, government decisions, economy,
+   geopolitics or celebrities — titles are exactly where "dull-sounding but
+   important" gets lost.
+2. **Stage B — deep check** on the picks: the whole incident (all source texts
+   + up to 3 photos). Writes `why_it_matters` FIRST, then scores from it.
+   **Web search only for politics / law / economy** stories (the post says what
+   passed, not what it means); everything else searchless.
+3. **Gate**: `story_worthy` ≥ `RADAR_STORY_MIN` AND fresh (11.5).
+4. **Alert** (11.6), edited in place as the incident grows; a grown incident
+   is re-checked at most every `RADAR_STORY_RECHECK_M`.
+
+Video and story verdicts are independent: one event can give a 🎬 video alert
+AND a 📰 story alert.
+
+### 11.4 The US-audience lens (the prompt's core)
+
+Judge **what it means for an ordinary American**, never how loud the headline is.
+
+- **High**: US events; the US involved abroad; big global moves Americans
+  notice; money, prices, jobs, taxes, rights, safety, war risk; science/tech
+  breakthroughs; bizarre / "can't believe it" stories.
+- **The hidden-impact case**: a dull-sounding law, ruling or decision with a
+  huge effect ("signs bill H.R. 1234" that ends overtime pay for 20 M workers)
+  scores HIGH. The prompt carries calibration examples of exactly this.
+- **Celebrities count on fan interest, not importance**: one celebrity accusing
+  another, beefs, feuds, breakups, scandals, call-outs — unimportant in the
+  news sense, big for fans → can score high.
+- **Low**: foreign domestic politics with no US/world effect (Albania elects a
+  new PM), routine war updates, loud stories with no consequence.
+- Foreign politics scores only through its effect (a NATO member's new leader
+  pulling out of NATO: high).
+
+### 11.5 Freshness
+
+- Normal story: first seen ≤ `RADAR_STORY_FRESH_H` (**3 h**).
+- Score ≥ `RADAR_STORY_EXCEPTIONAL` (**90**): allowed up to
+  `RADAR_STORY_MAX_AGE_H` (**48 h**).
+- All three are settings because they will move during testing.
+
+### 11.6 The alert (📰 Story)
+
+- title, **💡 why it matters**, key facts each tagged with its source, links
+  to every source;
+- the incident's photos as an album under it — the owner picks images;
+- **no headline/description drafts** for now;
+- ✕ Not interesting with a reason (kept for prompt tuning);
+- one alert per incident, `📈 update` edits as it grows.
+
+### 11.7 Budget
+
+`RADAR_STORY_AI_MAX_PER_DAY` caps deep checks (own budget, separate from
+`RADAR_AI_MAX_PER_DAY` for video labels); triage is ~144 calls/day fixed. When
+the cap is hit the group is told once; nothing alerts past it until midnight.
+
+### 11.8 Open (later)
+
+- The news-site list (owner).
+- What 📤 does for a story (slides / carousel publishing) — owner decides later.
+- Default values for `RADAR_STORY_MIN` and the cap: set after a few days of
+  dry-run (story checks logged, alerts sent to a test topic or just logged).

@@ -1,0 +1,80 @@
+{
+  "_comment": "News websites the radar reads for 📰 story alerts (sources/news.py). One RSS/Atom feed per site; 'name' becomes the source (news:<name>). Empty = off. Picked 2026-11-30 (each tested: parses, fresh articles). Blocked feed readers then: apnews (403), people (404), usatoday (402). `py -m modules.radar --news` shows what they give now.",
+  "sites": [
+    {
+      "name": "foxnews",
+      "url": "https://moxie.foxnews.com/google-publisher/latest.xml",
+      "why": "US news (right-leaning) — politics, crime, culture"
+    },
+    {
+      "name": "cbsnews",
+      "url": "https://www.cbsnews.com/latest/rss/main",
+      "why": "US news — latest"
+    },
+    {
+      "name": "nbcnews",
+      "url": "https://feeds.nbcnews.com/nbcnews/public/news",
+      "why": "US news"
+    },
+    {
+      "name": "abcnews",
+      "url": "https://abcnews.go.com/abcnews/topstories",
+      "why": "US top stories"
+    },
+    {
+      "name": "nypost",
+      "url": "https://nypost.com/feed/",
+      "why": "US tabloid news — viral, crime, celebrity, very fast"
+    },
+    {
+      "name": "thehill",
+      "url": "https://thehill.com/news/feed/",
+      "why": "US politics, Congress, laws"
+    },
+    {
+      "name": "politico",
+      "url": "https://rss.politico.com/politics-news.xml",
+      "why": "US politics (low volume)"
+    },
+    {
+      "name": "cnbc",
+      "url": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
+      "why": "economy, markets, prices, jobs"
+    },
+    {
+      "name": "guardian_us",
+      "url": "https://www.theguardian.com/us-news/rss",
+      "why": "US news"
+    },
+    {
+      "name": "bbc_world",
+      "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
+      "why": "world news Americans notice"
+    },
+    {
+      "name": "tmz",
+      "url": "https://www.tmz.com/rss.xml",
+      "why": "celebrities — beefs, arrests, lawsuits"
+    },
+    {
+      "name": "pagesix",
+      "url": "https://pagesix.com/feed/",
+      "why": "celebrities, gossip, feuds"
+    },
+    {
+      "name": "variety",
+      "url": "https://variety.com/feed/",
+      "why": "entertainment, Hollywood"
+    },
+    {
+      "name": "techcrunch",
+      "url": "https://techcrunch.com/feed/",
+      "why": "tech"
+    },
+    {
+      "name": "sciencedaily",
+      "url": "https://www.sciencedaily.com/rss/top/science.xml",
+      "why": "science discoveries"
+    }
+  ]
+}

@@ -5,6 +5,9 @@
     py -m modules.radar --join    join channels.json's channels, slowly
     py -m modules.radar --check   which channels are joined / missing
     py -m modules.radar --hazards print what the hazard feeds would alert now
+    py -m modules.radar --news    print what news_sites.json's feeds give now
+    py -m modules.radar --activity [HOURS]  which watched sources haven't posted
+                                  for HOURS (72) — from the DB, no requests
     py -m modules.radar           run (systemd: deploy/radar.service)
 
 Everything it sends goes to RADAR_CHAT_ID only. It holds no posting token of
@@ -24,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 from modules.radar import alert as A, calendar_, settings as S
 from modules.radar.pipeline import Pipeline
-from modules.radar.sources import hazards, reddit, telegram as tgsrc, x as xsrc
+from modules.radar.sources import hazards, news, reddit, telegram as tgsrc, x as xsrc
 from modules.radar.store import Store
 
 log = logging.getLogger("radar")
@@ -154,6 +157,116 @@ class Notifier:
     async def hazard(self, item):
         return await self._send(A.hazard_text(item, self.clock()))
 
+    # --- 📰 stories -------------------------------------------------------------
+    async def _tg_photos(self, ref, ids, target):
+        """Telegram photos into `target`: forwarded (no download), copied as
+        an album when the channel forbids forwarding. First message id or None."""
+        try:
+            sent = await self.client.forward_messages(target, ids, ref["chat_id"])
+            sent = sent if isinstance(sent, list) else [sent]
+            return sent[0].id if sent else None
+        except Exception as exc:
+            log.info("photo forward refused (%s) — copying instead", exc)
+        try:
+            msgs = await self.client.get_messages(ref["chat_id"], ids=ids)
+            files = [await self.client.download_media(m, bytes) for m in msgs if m]
+            files = [f for f in files if f]
+            if not files:
+                return None
+            sent = await self.client.send_file(target, files)
+            sent = sent if isinstance(sent, list) else [sent]
+            return sent[0].id
+        except Exception as exc:
+            log.warning("couldn't copy the photos: %s", exc)
+            return None
+
+    async def _url_photos(self, urls, reply_to=None):
+        from telegram import InputMediaPhoto
+        try:
+            if len(urls) == 1:
+                msg = await self.bot.send_photo(S.CHAT_ID, urls[0], reply_to_message_id=reply_to,
+                                                allow_sending_without_reply=True)
+                return msg.message_id
+            msgs = await self.bot.send_media_group(
+                S.CHAT_ID, [InputMediaPhoto(u) for u in urls], reply_to_message_id=reply_to,
+                allow_sending_without_reply=True)
+            return msgs[0].message_id if msgs else None
+        except Exception as exc:
+            log.info("photo URLs not accepted by Telegram (%s) — %d skipped", exc, len(urls))
+            return None
+
+    async def photos(self, item_rows, budget: int, reply_to=None):
+        """Bring the items' photos into the group, at most `budget` in all.
+        (first message id or None, [item ids whose photos went in])."""
+        import json
+        first, done = None, []
+        for it in item_rows:
+            if budget <= 0:
+                break
+            ref = json.loads(it["ref"] or "{}")
+            mid = None
+            if it["source"].startswith("tg:") and ref.get("photo_ids") and self.client:
+                ids = ref["photo_ids"][:budget]
+                mid = await self._tg_photos(ref, ids, S.CHAT_ID)
+                used = len(ids)
+            elif ref.get("photo_urls"):
+                urls = ref["photo_urls"][:min(budget, 10)]
+                mid = await self._url_photos(urls, reply_to=reply_to or first)
+                used = len(urls)
+            if mid:
+                first = first or mid
+                budget -= used
+                done.append(it["id"])
+        return first, done
+
+    async def story(self, inc, items, label):
+        """📰 Story alert: the photos first, then the text replying to them.
+        (alert message id, [item ids whose photos are in the group])."""
+        first, done = await self.photos([i for i in items if i["n_photos"]], S.STORY_MAX_PHOTOS)
+        text = A.story_text(inc, items, label, self.clock())
+        msg_id = await self._send(text, A.story_keyboard(inc), reply_to=first)
+        return msg_id, done
+
+    async def story_update(self, inc, items, label, note, new_photo_rows):
+        text = A.story_text(inc, items, label, self.clock(), note=note)
+        try:
+            await self.bot.edit_message_text(text, S.CHAT_ID, inc["story_msg_id"],
+                                             parse_mode="HTML",
+                                             reply_markup=_markup(A.story_keyboard(inc)),
+                                             disable_web_page_preview=True)
+        except Exception as exc:
+            log.info("story edit skipped: %s", exc)
+        if not new_photo_rows:
+            return []
+        already = len((inc["story_photo_items"] or "").split())
+        _, done = await self.photos(new_photo_rows, max(S.STORY_MAX_PHOTOS - already, 0),
+                                    reply_to=inc["story_msg_id"])
+        return done
+
+    async def load_photos(self, item_rows, limit: int):
+        """Images for the story deep check: Telegram photos as bytes (the
+        listening account downloads them), everything else as its URL."""
+        import json
+        out = []
+        for it in item_rows:
+            if len(out) >= limit:
+                break
+            ref = json.loads(it["ref"] or "{}")
+            if it["source"].startswith("tg:") and ref.get("photo_ids") and self.client:
+                try:
+                    msgs = await self.client.get_messages(
+                        ref["chat_id"], ids=ref["photo_ids"][:limit - len(out)])
+                    for m in msgs:
+                        if m:
+                            b = await self.client.download_media(m, bytes)
+                            if b:
+                                out.append(b)
+                except Exception as exc:
+                    log.info("story photo download failed: %s", exc)
+            else:
+                out += ref.get("photo_urls", [])[:limit - len(out)]
+        return out[:limit]
+
     async def text(self, html_text):
         return await self._send(html_text)
 
@@ -230,7 +343,8 @@ class Radar:
                 self.xwatch.done(acct, time.time())
                 await self._fail("X", exc)
                 continue
-            self.xwatch.done(acct, time.time(), len(items))
+            # The burst rule counts new VIDEOS (photo tweets come in too now).
+            self.xwatch.done(acct, time.time(), sum(1 for it in items if it.has_video))
             await self._ok("X")
             if not self.store.db.execute(
                     "SELECT 1 FROM items WHERE source LIKE 'x:%' LIMIT 1").fetchone():
@@ -261,11 +375,21 @@ class Radar:
             for it in items:
                 await self.pipe.ingest(it)
 
-    async def check_spikes(self, _ctx=None):
+    async def poll_news(self, _ctx=None):
         try:
-            await self.pipe.check_spikes()
+            items = await asyncio.to_thread(news.fetch)
+        except Exception as exc:
+            await self._fail("News sites", exc)
+            return
+        await self._ok("News sites")
+        for it in items:
+            await self.pipe.ingest(it)
+
+    async def check_stories(self, _ctx=None):
+        try:
+            await self.pipe.check_stories()
         except Exception:
-            log.exception("spike check failed")
+            log.exception("story check failed")
 
     async def briefing(self, _ctx=None):
         today = dt.datetime.now(ZoneInfo(S.TZ)).date()
@@ -314,11 +438,8 @@ class Radar:
             uname = watch.get(chat_id)
             if not uname:
                 return
-            video = next((m for m in msgs if tgsrc.to_item(m, uname, chat_id).has_video), None)
-            base = video or msgs[0]
-            it = tgsrc.to_item(base, uname, chat_id)
-            if not it.text:
-                it.text = next((m.message for m in msgs if getattr(m, "message", "")), "")
+            it = tgsrc.album_item(msgs, uname, chat_id)
+            base = next((m for m in msgs if m.id == it.ref["msg_id"]), msgs[0])
             if it.has_video:
                 try:
                     it.thumb = await client.download_media(base, bytes, thumb=-1)
@@ -359,6 +480,9 @@ class Radar:
             await q.answer()
             await q.edit_message_reply_markup(_markup(A.reasons_keyboard(inc_id)))
             return
+        if verb in ("t", "tr", "tb"):
+            await self._story_button(q, verb, inc_id, reason)
+            return
         inc = self.pipe.on_button(verb, inc_id, reason)
         await q.answer("noted" if verb == "xr" else "")
         if inc is None:
@@ -368,6 +492,22 @@ class Radar:
             await q.edit_message_text(A.incident_text(inc, items, time.time()), parse_mode="HTML",
                                       reply_markup=_markup(A.keyboard(inc)),
                                       disable_web_page_preview=True)
+
+    async def _story_button(self, q, verb, inc_id, reason):
+        import json
+        if verb == "t":
+            await q.answer()
+            await q.edit_message_reply_markup(_markup(A.story_reasons_keyboard(inc_id)))
+            return
+        inc = self.pipe.on_button(verb, inc_id, reason) if verb == "tr" else self.store.incident(inc_id)
+        await q.answer("noted" if verb == "tr" else "")
+        items = self.store.incident_items(inc_id) if inc else []
+        if not items or not inc["story_label"]:
+            return
+        label = json.loads(inc["story_label"])
+        await q.edit_message_text(A.story_text(inc, items, label, time.time()), parse_mode="HTML",
+                                  reply_markup=_markup(A.story_keyboard(inc)),
+                                  disable_web_page_preview=True)
 
     async def _send_to_bot(self, q, inc_id):
         inc = self.store.incident(inc_id)
@@ -406,6 +546,9 @@ class Radar:
                  "items: " + (", ".join(f"{k} {v}" for k, v in sorted(fam.items())) or "none"),
                  f"alerts: {self.store.alerts_since(now - 86400)}",
                  f"AI labels today: {self.store.ai_calls(day)}/{S.AI_MAX_PER_DAY}",
+                 f"📰 story checks today: {self.store.ai_calls('story:' + day)}/"
+                 f"{S.STORY_AI_MAX_PER_DAY} ({S.STORIES})",
+                 f"news sites: {len(news.load_sites())}",
                  f"Telegram listener: {'on' if self.client else 'OFF'}"]
         if self.xwatch is not None:
             lines += self.xwatch.status(now)
@@ -428,7 +571,8 @@ class Radar:
                         "replies may not line up — upgrade the group")
 
         async def post_init(app):
-            self.pipe = Pipeline(self.store, Notifier(app.bot))
+            notifier = Notifier(app.bot)
+            self.pipe = Pipeline(self.store, notifier, photo_loader=notifier.load_photos)
             try:
                 await self.start_listener()
             except Exception:
@@ -444,7 +588,14 @@ class Radar:
             else:
                 log.info("X off — no shift account with a cookie file, or no handles")
             jq.run_repeating(self.poll_hazards, S.HAZARD_POLL_S, first=10, name="hazards")
-            jq.run_repeating(self.check_spikes, S.SPIKE_CHECK_S, first=60, name="spikes")
+            if news.enabled():
+                jq.run_repeating(self.poll_news, S.NEWS_POLL_S, first=40, name="news")
+            else:
+                log.info("news sites off — none in %s", S.NEWS_SITES_FILE)
+            if S.STORIES != "off":
+                jq.run_repeating(self.check_stories, S.STORY_TRIAGE_S, first=120, name="stories")
+            else:
+                log.info("📰 story checks off (RADAR_STORIES=off)")
             jq.run_repeating(self.prune, 86400, first=300, name="prune")
             if S.BRIEFING_AT:
                 hh, mm = (int(x) for x in S.BRIEFING_AT.split(":"))
@@ -568,6 +719,24 @@ def _hazards_now():
             print("  " + A.hazard_text(it, now).replace("\n", "\n  "))
 
 
+def _activity(hours: float):
+    from modules.radar import activity
+    store = Store(S.DB_PATH)
+    for line in activity.report(activity.configured(), activity.last_posts(store),
+                                time.time(), hours):
+        print(line)
+
+
+def _news_now():
+    sites = news.load_sites()
+    if not sites:
+        print(f"no sites in {S.NEWS_SITES_FILE}")
+        return
+    for it in news.fetch():
+        print(f"{it.source}  {A.ago(time.time() - it.time):>16}  🖼{it.n_photos}  "
+              f"{it.text.splitlines()[0][:90]}")
+
+
 def _x_plan(hours: float):
     """Print when each X account would look over the next `hours` — no requests."""
     tz, _ = xsrc.load_shifts()
@@ -596,10 +765,13 @@ def _x_check():
         except Exception as exc:
             print(f"account {a}: FAILED {type(exc).__name__}: {exc}")
             continue
-        print(f"account {a}: OK, {len(items)} new video tweet(s) under {S.X_MAX_AGE_H} h")
+        vids = sum(1 for it in items if it.has_video)
+        print(f"account {a}: OK, {vids} new video + {len(items) - vids} photo tweet(s) "
+              f"under {S.X_MAX_AGE_H} h")
         for it in items[:8]:
             old = " [OLD CLIP]" if it.metrics.get("old_clip") else ""
-            print(f"  {it.source} {it.duration:.0f}s{old} {it.text[:80]!r}")
+            what = f"{it.duration:.0f}s" if it.has_video else f"{it.n_photos} photo(s)"
+            print(f"  {it.source} {what}{old} {it.text[:80]!r}")
         xsrc._seen.clear()      # the next account sees the same feed fresh
 
 
@@ -614,6 +786,9 @@ def main(argv=None):
     p.add_argument("--join", action="store_true")
     p.add_argument("--check", action="store_true")
     p.add_argument("--hazards", action="store_true")
+    p.add_argument("--news", action="store_true", help="print what the news feeds give now")
+    p.add_argument("--activity", type=float, metavar="HOURS", nargs="?", const=72,
+                   help="which watched sources haven't posted for HOURS (default 72)")
     p.add_argument("--x-plan", type=float, metavar="HOURS", nargs="?", const=24,
                    help="show when each X account would look (no requests)")
     p.add_argument("--x-check", action="store_true",
@@ -621,6 +796,10 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.hazards:
         return _hazards_now()
+    if a.news:
+        return _news_now()
+    if a.activity:
+        return _activity(a.activity)
     if a.x_plan:
         return _x_plan(a.x_plan)
     if a.x_check:

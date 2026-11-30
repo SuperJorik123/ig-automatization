@@ -9,8 +9,10 @@ class Item:
     time: float          # unix seconds when it was posted
     text: str            # the post's text / title (any language)
     link: str = ""       # where a human can open it
-    kind: str = "post"   # "post" (may alert with video) | "hazard" (alerts on its own)
+    kind: str = "post"   # "post" (video alert / story) | "hazard" (alerts on its own)
     has_video: bool = False
+    n_photos: int = 0    # photos in the post; how to fetch them is in `ref`
+                         # (Telegram: ref["photo_ids"]; elsewhere: ref["photo_urls"])
     media_size: int = 0  # bytes; the same video reposted keeps its size
     duration: float = 0.0
     place: str = ""      # known up front (hazard feeds); posts get it from the label

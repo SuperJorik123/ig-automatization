@@ -6,7 +6,7 @@ import json
 import pytest
 
 from modules.radar import alert as A, calendar_, cluster, score as SC, settings as S
-from modules.radar import spikes, text as T
+from modules.radar import story as ST, text as T
 from modules.radar.items import Item
 from modules.radar.pipeline import Pipeline
 from modules.radar.sources import hazards, reddit
@@ -232,48 +232,6 @@ def test_seed_records_without_alerting(env):
     assert note.hazards == []
 
 
-# --- spikes -------------------------------------------------------------------
-def test_spike_needs_several_sources_and_beats_the_baseline(env, monkeypatch):
-    pipe, note, clock, _ = env
-    monkeypatch.setattr(S, "SPIKE_MIN_HITS", 6)
-    monkeypatch.setattr(S, "SPIKE_MIN_SOURCES", 3)
-    hour = int(NOW // 3600)
-    st = pipe.store
-    for h in range(hour - 100, hour - 2):          # history: "lyon" ~ once a day
-        if h % 24 == 0:
-            st.add_terms({"lyon"}, h, "tg:@a")
-    st.add_terms({"quiet"}, hour - 100, "tg:@a")
-    for i in range(9):
-        st.add_terms({"lyon"}, hour, f"tg:@c{i % 4}")
-    found = spikes.check(st, NOW)
-    assert [f["term"] for f in found] == ["lyon"]
-    # One source alone never spikes.
-    for _ in range(20):
-        st.add_terms({"spam"}, hour, "tg:@one")
-    assert "spam" not in [f["term"] for f in spikes.check(st, NOW)]
-
-
-def test_spike_is_sent_once_then_cools_down(env, monkeypatch):
-    pipe, note, clock, _ = env
-    monkeypatch.setattr(S, "SPIKE_MIN_HITS", 2)
-    hour = int(NOW // 3600)
-    for i in range(6):
-        pipe.store.add_terms({"lyon"}, hour, f"tg:@c{i}")
-    assert run(pipe.check_spikes()) == ["lyon"]
-    assert run(pipe.check_spikes()) == []
-    assert "lyon" in note.texts[0]
-
-
-def test_spike_about_an_alerted_incident_stays_quiet(env, monkeypatch):
-    pipe, note, clock, _ = env
-    monkeypatch.setattr(S, "SPIKE_MIN_HITS", 2)
-    run(pipe.ingest(_tg("1", "Huge warehouse fire in Brooklyn")))
-    hour = int(NOW // 3600)
-    for i in range(6):
-        pipe.store.add_terms({"brooklyn"}, hour, f"tg:@c{i}")
-    assert run(pipe.check_spikes()) == []
-
-
 # --- alert text / buttons -----------------------------------------------------
 def test_callbacks_round_trip():
     assert A.parse_callback("r:w:5") == ("w", 5, None)
@@ -394,7 +352,8 @@ def test_telegram_message_to_item_spots_video_and_albums():
 
 def test_channels_file_loads():
     handles = tgsrc.load_channels()
-    assert "BNONews" in handles and all(not h.startswith("@") for h in handles)
+    assert "osintlive" in handles and all(not h.startswith("@") for h in handles)
+    assert "BNONews" not in handles          # silent on Telegram for months (2026-11-30)
 
 
 # --- calendar -----------------------------------------------------------------

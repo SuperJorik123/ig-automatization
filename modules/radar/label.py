@@ -1,7 +1,8 @@
 """One cheap AI call per VIDEO item: what is it, where, is it worth a reel.
 
-Text-only posts are never sent (they only feed grouping and spikes), so the
-spend follows the number of videos, and `RADAR_AI_MAX_PER_DAY` caps it — past
+Text/photo posts are never sent here (they feed grouping and the 📰 story
+checks in story.py, which have their own budget), so the spend follows the
+number of videos, and `RADAR_AI_MAX_PER_DAY` caps it — past
 the cap, items are scored by the rules alone. The thumbnail goes along when
 there is one (a Telegram video's own preview, a Reddit preview URL): the
 caption of a repost channel often says nothing ("😳😳"), the picture does.

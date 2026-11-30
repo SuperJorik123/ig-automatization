@@ -1,4 +1,4 @@
-"""Words out of a post — for grouping posts into incidents and for spikes."""
+"""Words out of a post — for grouping posts into incidents."""
 import re
 
 _URL = re.compile(r"https?://\S+|t\.me/\S+|www\.\S+")
@@ -32,12 +32,6 @@ def tokens(text: str) -> set:
     """Lower-case content words (3+ letters, any alphabet), stopwords out."""
     return {w for w in (m.lower() for m in _WORD.findall(clean(text)))
             if w not in STOPWORDS}
-
-
-def spike_terms(text: str) -> set:
-    """What a spike is counted on: content words of 4+ letters. Short words
-    collide across languages and topics too often to mean anything."""
-    return {w for w in tokens(text) if len(w) >= 4}
 
 
 def jaccard(a: set, b: set) -> float:
