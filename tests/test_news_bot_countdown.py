@@ -111,7 +111,10 @@ def _open_picker(sel=frozenset({0})):
 def test_an_untouched_picker_publishes_itself(idle):
     async def go():
         state = _open_picker()
-        await asyncio.sleep(0.3)
+        for _ in range(400):          # up to 20 s — a loaded machine is slow
+            if idle:
+                break
+            await asyncio.sleep(0.05)
         return state
     state = asyncio.run(go())
     assert idle == [state] and state["auto_published"]

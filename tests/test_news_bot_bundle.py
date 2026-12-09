@@ -380,22 +380,31 @@ def test_back_returns_to_the_ready_buttons(env):
     assert env.store.scheduled_for_bundle(b["id"], "pending") == []
 
 
-def _render_then_wait(env, b, lines, then=None, wait=0.4):
-    """Render and stay in the SAME event loop, so the idle clock can run."""
+def _render_then_wait(env, b, lines, then=None, wait=0.4, until=None):
+    """Render and stay in the SAME event loop, so the idle clock can run.
+    With `until`, wait for it (up to 20 s — a loaded machine is slow) instead
+    of a fixed `wait`."""
     async def go():
         state = news_bot._pending[lines[0].message_id]
         await news_bot._on_brand_callback(_Q(lines[0], "b:bgo"), env.ctx,
                                           state, "bgo")
         if then is not None:
             await then()
-        await asyncio.sleep(wait)
+        if until is None:
+            await asyncio.sleep(wait)
+            return
+        for _ in range(400):
+            if until():
+                return
+            await asyncio.sleep(0.05)
     asyncio.run(go())
 
 
 def test_an_untouched_rendered_bundle_publishes_itself(env, monkeypatch):
     monkeypatch.setattr(news_bot, "_AUTO_PUBLISH_S", 0.05)
     b, lines = _start(env, 2)
-    _render_then_wait(env, b, lines)
+    _render_then_wait(env, b, lines,
+                      until=lambda: "started by itself" in _summary_msg(env).text)
     rows = env.store.scheduled_for_bundle(b["id"], "pending")
     assert len(rows) == 10
     assert env.store.get_bundle(b["id"])["status"] == "scheduled"

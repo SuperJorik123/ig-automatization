@@ -376,6 +376,8 @@ def _jar(tmp_path, monkeypatch):
     monkeypatch.setattr(reddit, "ARCTIC_PAUSE_S", 0)
     monkeypatch.setattr(reddit, "LIVE_PAUSE_S", 0)
     monkeypatch.setattr(reddit, "_dead", {})
+    monkeypatch.setattr(reddit, "_strikes", {})
+    monkeypatch.setattr(reddit, "ARCTIC_RETRY_S", 0)
     monkeypatch.setattr(reddit, "_turn", {"n": 0})
     monkeypatch.setattr(reddit, "notices", [])
     monkeypatch.setattr(S, "REDDIT_CHECKS_MAX", 3)
@@ -477,6 +479,56 @@ def test_reddit_names_a_dead_spare_session(tmp_path, monkeypatch):
     assert len(reddit.notices) == 1 and "reddit_cookies.txt" in reddit.notices[0]
     with pytest.raises(RuntimeError, match="every spare account"):
         reddit.fetch(NOW + 60)
+
+
+def test_a_refused_reddit_account_rests_then_is_tried_again(tmp_path, monkeypatch):
+    # 2026-12-09: one 403 at 05:46 retired the only spare account for good,
+    # though Reddit answered it normally minutes later.
+    _jar(tmp_path, monkeypatch)
+    monkeypatch.setattr(reddit, "_track", {})
+    monkeypatch.setattr(S, "REDDIT_SUBS", ["news"])
+    clock = {"t": 1_000.0}
+    monkeypatch.setattr(reddit.time, "time", lambda: clock["t"])
+    posts = [_post("a", 1, 60)]
+    monkeypatch.setattr(reddit.requests, "get", lambda *a, **k: _Resp({"data": posts}))
+    answers = [_Resp({}, 403, "<html>blocked"), _Resp({}, 403, "<html>blocked")]
+
+    def post(url, params, cookies, **kw):
+        if answers:
+            return answers.pop(0)
+        return _Resp([{"data": {"children": [{"data": dict(posts[0], ups=500)}]}}, {}],
+                     text="[")
+
+    monkeypatch.setattr(reddit, "_get", post)
+    assert reddit.fetch(NOW) == []                     # refused: resting
+    assert len(reddit.notices) == 1 and "rests 1 h" in reddit.notices[0]
+    with pytest.raises(RuntimeError, match="every spare account"):
+        reddit.fetch(NOW + 60)                         # still resting
+    clock["t"] += reddit.REFUSED_REST_S + 1
+    assert reddit.fetch(NOW + 120) == []               # tried again, refused again
+    assert len(reddit.notices) == 1                    # the group hears the first only
+    clock["t"] += reddit.REFUSED_REST_S + 1
+    assert len(reddit.fetch(NOW + 180)) == 1           # answers again
+    assert reddit._strikes == {}
+
+
+def test_arctic_shift_timeout_is_retried_once(tmp_path, monkeypatch):
+    _jar(tmp_path, monkeypatch)
+    monkeypatch.setattr(reddit, "_track", {})
+    monkeypatch.setattr(S, "REDDIT_SUBS", ["news", "other"])
+    slow = _Resp({"data": None}, 422, '{"data":null,"error":"Timeout. Maybe slow down a bit"}')
+    replies = {"news": [slow, _Resp({"data": [_post("a", 1, 60)]})],
+               "other": [slow, slow]}
+    asked = []
+
+    def get(url, params, **kw):
+        asked.append(params["subreddit"])
+        return replies[params["subreddit"]].pop(0)
+
+    monkeypatch.setattr(reddit.requests, "get", get)
+    posts = reddit.recent(NOW)
+    assert [p["id"] for p in posts] == ["a"]           # news recovered on the retry
+    assert asked == ["news", "news", "other", "other"]  # one retry each, no more
 
 
 def test_reddit_requests_take_turns_across_spare_accounts(tmp_path, monkeypatch):

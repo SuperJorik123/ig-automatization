@@ -19,7 +19,8 @@ they just don't need the listings:
      cookies.txt each: RADAR_REDDIT_COOKIES_FILE (default
      modules/radar/data/reddit_cookies.txt) plus every reddit_cookies*.txt
      beside it; requests take turns across them, and one that Reddit refuses
-     is dropped (and named in the group) while the others carry on
+     rests REFUSED_REST_S (1 h; named in the group the first time) and is
+     then tried again, while the others carry on
      over curl_cffi with a Chrome TLS fingerprint — Reddit answers "403
      Blocked" to every Python TLS client. Never the news bot's prod session:
      if Reddit flags this account, only the radar loses Reddit.
@@ -46,8 +47,18 @@ log = logging.getLogger(__name__)
 
 ARCTIC = "https://arctic-shift.photon-reddit.com/api/posts/search"
 POST = "https://www.reddit.com/comments/{}.json"
-ARCTIC_PAUSE_S = 1.0   # a free volunteer service — it answers "slow down a bit" otherwise
+# A free volunteer service. Its search times out under load and answers
+# 422 {"error": "Timeout. Maybe slow down a bit"} — ~1 in 4 searches on
+# 2026-12-09 at 1 s apart — so searches go 3 s apart and a timed-out one is
+# retried once after ARCTIC_RETRY_S.
+ARCTIC_PAUSE_S = 3.0
+ARCTIC_RETRY_S = 8.0
 LIVE_PAUSE_S = 2.0
+# A refused spare account rests this long, then is tried again. Until
+# 2026-12-09 one refusal retired it until its cookie file was re-exported:
+# a single 403 at 05:46 that day switched Reddit off for good, though the
+# account answered normally minutes later.
+REFUSED_REST_S = 3600.0
 
 # id -> {"checks": n, "last": ts, "done": bool, "created": ts}. In memory: a
 # restart only costs one extra read per young post.
@@ -76,9 +87,10 @@ def _cookies(path: str | None = None) -> dict:
     return {c.name: c.value for c in jar if "reddit" in (c.domain or "")}
 
 
-# Accounts Reddit refused, by file -> its mtime then: a re-exported file
-# (newer mtime) is tried again without a restart.
+# Accounts Reddit refused, by file -> (its mtime then, resting until): tried
+# again once the rest is over, or at once when the file is re-exported.
 _dead: dict = {}
+_strikes: dict = {}     # file -> refusals in a row (the group hears the first)
 _turn = {"n": 0}
 notices: list = []      # one-off messages for the group (main.poll_reddit)
 
@@ -90,9 +102,12 @@ def _alive() -> list:
             m = os.path.getmtime(p)
         except OSError:
             continue
-        if p in _dead and _dead[p] == m:
-            continue
-        _dead.pop(p, None)
+        if p in _dead:
+            mtime, until = _dead[p]
+            if mtime == m and time.time() < until:
+                continue
+            del _dead[p]
+            log.info("Reddit spare account %s: trying it again", os.path.basename(p))
         out.append(p)
     return out
 
@@ -149,6 +164,18 @@ def _thumb(d: dict) -> str:
 
 
 # --- 1. find ------------------------------------------------------------------
+def _arctic(sub: str, after: int):
+    """One Arctic Shift search, retried once when its search timed out."""
+    for attempt in (1, 2):
+        r = requests.get(ARCTIC, params={"subreddit": sub, "after": after, "limit": 100},
+                         headers={"User-Agent": S.USER_AGENT}, timeout=30)
+        if attempt == 1 and r.status_code == 422 and "timeout" in (r.text or "").lower():
+            time.sleep(ARCTIC_RETRY_S)
+            continue
+        r.raise_for_status()
+        return r
+
+
 def recent(now: float) -> list:
     """Arctic Shift's records of every media post in REDDIT_SUBS younger than
     REDDIT_MAX_AGE_H. A sub that fails is skipped (logged); all failing raises."""
@@ -158,9 +185,7 @@ def recent(now: float) -> list:
         if n:
             time.sleep(ARCTIC_PAUSE_S)
         try:
-            r = requests.get(ARCTIC, params={"subreddit": sub, "after": after, "limit": 100},
-                             headers={"User-Agent": S.USER_AGENT}, timeout=30)
-            r.raise_for_status()
+            r = _arctic(sub, after)
             for p in r.json().get("data") or []:
                 if p.get("id") and is_media(p):
                     posts[str(p["id"])] = p
@@ -198,8 +223,9 @@ def live(ids: list, now: float) -> dict:
         alive = _alive()
         if not alive:
             raise RuntimeError(
-                "Reddit refused every spare account — cookies expired or accounts "
-                "flagged? Re-export " + ", ".join(os.path.basename(p) for p in accounts()))
+                "Reddit refused every spare account — resting, tried again within "
+                f"{REFUSED_REST_S / 3600:g} h. If it keeps happening: cookies expired or "
+                "accounts flagged? Re-export " + ", ".join(os.path.basename(p) for p in accounts()))
         if n:
             time.sleep(LIVE_PAUSE_S)
         path = alive[_turn["n"] % len(alive)]
@@ -210,13 +236,21 @@ def live(ids: list, now: float) -> dict:
                  timeout=30)
         if r.status_code in (401, 403) or (r.status_code == 200
                                            and not r.text.lstrip().startswith("[")):
-            _dead[path] = os.path.getmtime(path)
+            _dead[path] = (os.path.getmtime(path), time.time() + REFUSED_REST_S)
+            _strikes[path] = _strikes.get(path, 0) + 1
             msg = (f"Reddit answered {r.status_code} to the spare account in "
-                   f"{os.path.basename(path)} — cookies expired or account flagged? "
-                   f"Re-export that file; {len(_alive())} account(s) left.")
-            log.error(msg)
-            notices.append(msg)
+                   f"{os.path.basename(path)} — it rests {REFUSED_REST_S / 3600:g} h and is "
+                   f"tried again; {len(_alive())} account(s) left meanwhile. Refused "
+                   f"{_strikes[path]}x in a row — if that keeps growing, the cookies "
+                   f"expired or the account is flagged: re-export that file.")
+            if _strikes[path] == 1:
+                log.error(msg)          # errmail: once per run of refusals, not hourly
+                notices.append(msg)
+            else:
+                log.warning(msg)
             continue          # this post waits for the next poll
+        if _strikes.pop(path, 0):
+            log.info("Reddit spare account %s answers again", os.path.basename(path))
         t = _track.get(pid)
         if t is not None:
             t["checks"] += 1
