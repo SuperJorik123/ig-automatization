@@ -53,7 +53,7 @@ CALENDAR_FILE = _str("RADAR_CALENDAR_FILE", os.path.join(HERE, "calendar.json"))
 
 # --- AI labelling of VIDEOS (OpenRouter) -----------------------------------
 OPENROUTER_API_KEY = _str("OPENROUTER_API_KEY")
-LABEL_MODEL = _str("RADAR_LABEL_MODEL", "google/gemini-2.5-flash")
+LABEL_MODEL = _str("RADAR_LABEL_MODEL", "google/gemini-3.5-flash-lite")
 AI_MAX_PER_DAY = _int("RADAR_AI_MAX_PER_DAY", 400)  # 0 = no AI, rules only
 
 # --- Alerting ---------------------------------------------------------------
@@ -86,8 +86,8 @@ CLUSTER_WINDOW_H = _int("RADAR_CLUSTER_WINDOW_H", 12)
 STORIES = _str("RADAR_STORIES", "on").lower()
 STORY_TRIAGE_S = _int("RADAR_STORY_TRIAGE_S", 600)       # how often stories are looked at
 STORY_TRIAGE_MAX = _int("RADAR_STORY_TRIAGE_MAX", 50)    # incident titles per triage call
-STORY_TRIAGE_MODEL = _str("RADAR_STORY_TRIAGE_MODEL", "google/gemini-2.5-flash")
-STORY_MODEL = _str("RADAR_STORY_MODEL", "google/gemini-2.5-flash")
+STORY_TRIAGE_MODEL = _str("RADAR_STORY_TRIAGE_MODEL", "google/gemini-3.5-flash-lite")
+STORY_MODEL = _str("RADAR_STORY_MODEL", "google/gemini-3.5-flash-lite")
 # Topics whose deep check searches the web (the post says WHAT passed, not
 # what it means for people). The model gets ":online" on OpenRouter.
 STORY_SEARCH_TOPICS = set(_list("RADAR_STORY_SEARCH_TOPICS", "politics,law,economy"))

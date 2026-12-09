@@ -53,7 +53,7 @@ def on(monkeypatch):
     """Analysis enabled — made explicit so a developer's .env can't turn these
     green for the wrong reason."""
     monkeypatch.setattr(config, "IG_VISION_ENABLED", True)
-    monkeypatch.setattr(config, "IG_VISION_MODEL", "google/gemini-2.5-flash")
+    monkeypatch.setattr(config, "IG_VISION_MODEL", "google/gemini-3.5-flash-lite")
 
 
 @pytest.fixture

@@ -7,7 +7,8 @@ Called by the publisher right before fan-out: each destination channel carries a
 language within a single publish (see publisher.py) so two same-language
 channels don't pay twice.
 
-Model defaults to google/gemini-2.5-flash — picked over gpt-4o-mini and gpt-4o
+Model defaults to google/gemini-3.5-flash-lite (2026-12-09; 2.5-flash, the
+original pick, was withdrawn from OpenRouter). 2.5-flash was picked over gpt-4o-mini and gpt-4o
 on a side-by-side of real wire copy: mini translates too literally (сказал for
 "said", ungrammatical case) and 4o rewrites #hashtags into the target language,
 which breaks tag consistency across channels. Override with TRANSLATE_MODEL in

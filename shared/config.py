@@ -162,8 +162,11 @@ SOURCE_LANG = os.environ.get("SOURCE_LANG", "").strip()
 # Translation + scoring via OpenRouter (openrouter.ai — OpenAI-compatible
 # gateway). Model ids must exist on OpenRouter — gpt-4o-mini is cheap and
 # handles both jobs well. SCORER_MODEL falls back to TRANSLATE_MODEL.
+# google/gemini-2.5-flash (the old default) was withdrawn from OpenRouter
+# on 2026-12-03 (404 "no provider serves this model") — 3.5-flash-lite is the
+# same price and takes the same video+audio input.
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-TRANSLATE_MODEL = os.environ.get("TRANSLATE_MODEL", "google/gemini-2.5-flash").strip()
+TRANSLATE_MODEL = os.environ.get("TRANSLATE_MODEL", "google/gemini-3.5-flash-lite").strip()
 SCORER_MODEL = os.environ.get("SCORER_MODEL", "").strip() or TRANSLATE_MODEL
 
 # Instagram caption expansion (modules/instagram/caption.py): the headline goes
@@ -221,7 +224,7 @@ IG_CAPTION_VARIANT_MODEL = (os.environ.get("IG_CAPTION_VARIANT_MODEL", "").strip
 #
 # The model must be natively multimodal WITH AUDIO: half of what a caption
 # needs ("people nearby began shouting") is on the audio track, not on screen.
-# gemini-2.5-flash takes video and audio in one part and is already the
+# gemini-3.5-flash-lite takes video and audio in one part and is already the
 # translator's default here.
 #
 # NO ":online" HERE, deliberately. This call's whole purpose is to look at the
@@ -231,7 +234,7 @@ IG_CAPTION_VARIANT_MODEL = (os.environ.get("IG_CAPTION_VARIANT_MODEL", "").strip
 # IG_VISION_ENABLED=0 is the kill switch: off, the caption is expanded from the
 # headline alone, which is exactly what shipped before this existed.
 IG_VISION_MODEL = (os.environ.get("IG_VISION_MODEL", "").strip()
-                   or "google/gemini-2.5-flash")
+                   or "google/gemini-3.5-flash-lite")
 IG_VISION_ENABLED = os.environ.get("IG_VISION_ENABLED", "1").strip().lower() not in (
     "0", "false", "no", "off"
 )
@@ -243,7 +246,7 @@ IG_VISION_ENABLED = os.environ.get("IG_VISION_ENABLED", "1").strip().lower() not
 # default since 2026-10-07) sends the WHOLE clip, so an event late in the video
 # is in the report too; the ffmpeg pre-pass then has to land under
 # IG_VISION_MAX_MB or the analysis is skipped rather than posting a 60 MB
-# request. Cost scales with length: ~$0.01 a minute on gemini-2.5-flash.
+# request. Cost scales with length: ~$0.01 a minute on gemini-3.5-flash-lite.
 IG_VISION_MAX_S = _int_env("IG_VISION_MAX_S", 0)
 IG_VISION_MAX_MB = _float_env("IG_VISION_MAX_MB", 18.0)
 
