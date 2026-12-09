@@ -380,6 +380,62 @@ def test_back_returns_to_the_ready_buttons(env):
     assert env.store.scheduled_for_bundle(b["id"], "pending") == []
 
 
+def _render_then_wait(env, b, lines, then=None, wait=0.4):
+    """Render and stay in the SAME event loop, so the idle clock can run."""
+    async def go():
+        state = news_bot._pending[lines[0].message_id]
+        await news_bot._on_brand_callback(_Q(lines[0], "b:bgo"), env.ctx,
+                                          state, "bgo")
+        if then is not None:
+            await then()
+        await asyncio.sleep(wait)
+    asyncio.run(go())
+
+
+def test_an_untouched_rendered_bundle_publishes_itself(env, monkeypatch):
+    monkeypatch.setattr(news_bot, "_AUTO_PUBLISH_S", 0.05)
+    b, lines = _start(env, 2)
+    _render_then_wait(env, b, lines)
+    rows = env.store.scheduled_for_bundle(b["id"], "pending")
+    assert len(rows) == 10
+    assert env.store.get_bundle(b["id"])["status"] == "scheduled"
+    assert {r["payload"]["publisher"]["name"] for r in rows} == {"auto-publish"}
+    assert "started by itself" in _summary_msg(env).text
+
+
+def test_the_ready_summary_says_it_is_not_published_yet(env, monkeypatch):
+    monkeypatch.setattr(news_bot, "_AUTO_PUBLISH_S", 300)
+    b, lines = _start(env, 2)
+    _render(env, b, lines)
+    text = _summary_msg(env).text
+    assert "NOT published yet" in text and "5 min" in text
+
+
+def test_opening_the_time_picker_stops_the_bundle_clock(env, monkeypatch):
+    monkeypatch.setattr(news_bot, "_AUTO_PUBLISH_S", 0.05)
+    b, lines = _start(env, 2)
+
+    async def tap_publish():
+        await news_bot._on_bundle_callback(
+            _Q(_summary_msg(env), f"u:pub:{b['id']}"), env.ctx)
+    _render_then_wait(env, b, lines, then=tap_publish)
+    assert env.store.scheduled_for_bundle(b["id"], "pending") == []
+    assert env.store.get_bundle(b["id"])["status"] == "ready"
+    assert "by itself" not in _summary_msg(env).text
+
+
+def test_cancel_stops_the_bundle_clock(env, monkeypatch):
+    monkeypatch.setattr(news_bot, "_AUTO_PUBLISH_S", 0.05)
+    b, lines = _start(env, 2)
+
+    async def tap_cancel():
+        await news_bot._on_bundle_callback(
+            _Q(_summary_msg(env), f"u:x:{b['id']}"), env.ctx)
+    _render_then_wait(env, b, lines, then=tap_cancel)
+    assert env.store.scheduled_for_bundle(b["id"], "pending") == []
+    assert env.store.get_bundle(b["id"])["status"] == "cancelled"
+
+
 def test_a_delay_starts_the_timetable_that_far_ahead(env):
     from modules.telegram import schedule
     b, lines = _start(env, 3)

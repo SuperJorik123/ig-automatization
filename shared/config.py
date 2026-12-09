@@ -470,6 +470,12 @@ BUNDLE_GAP_MAX_S = _int_env("BUNDLE_GAP_MAX_S", 180)
 # The first bundle post goes out this long after 🚀 Publish — room to cancel.
 BUNDLE_FIRST_POST_S = _int_env("BUNDLE_FIRST_POST_S", 120)
 
+# Idle auto-publish (owner, 2026-12-08): a publish picker or a rendered
+# bundle's summary that nobody touches for this many seconds publishes by
+# itself — the picker through its usual 60 s countdown, the bundle as ▶ Now.
+# Any tap or reply restarts the clock; 0 turns it off.
+AUTO_PUBLISH_S = max(0, _int_env("AUTO_PUBLISH_S", 300))
+
 
 # --------------------------------------------------------------------------- #
 # News filter (modules/telegram/smart_filter.py, run by dispatcher.py)        #

@@ -93,10 +93,81 @@ def test_the_countdown_has_only_a_cancel_button():
     assert [[b.callback_data for b in r] for r in rows] == [["b:cancel"]]
 
 
-def test_an_untouched_picker_never_publishes_itself(published):
+# --- the idle auto-publish (brought back 2026-12-08) ------------------------ #
+
+
+@pytest.fixture
+def idle(published, monkeypatch):
+    monkeypatch.setattr(news_bot, "_AUTO_PUBLISH_S", 0.05)
+    return published
+
+
+def _open_picker(sel=frozenset({0})):
+    state = _state(sel)
+    news_bot._arm_auto_publish(None, state, _Msg())
+    return state
+
+
+def test_an_untouched_picker_publishes_itself(idle):
     async def go():
-        _state()
+        state = _open_picker()
+        await asyncio.sleep(0.3)
+        return state
+    state = asyncio.run(go())
+    assert idle == [state] and state["auto_published"]
+    assert state["publisher"]["name"] == "auto-publish"
+
+
+def test_a_tap_restarts_the_clock(idle):
+    async def go():
+        state = _open_picker()
+        await asyncio.sleep(0.03)
+        news_bot._arm_auto_publish(None, state, _Msg())  # what a tap does
+        await asyncio.sleep(0.03)
+        assert state["mode"] == "publish"  # 0.06 s since open, 0.03 since the tap
+        await asyncio.sleep(0.3)
+    asyncio.run(go())
+    assert len(idle) == 1
+
+
+def test_cancel_stops_the_clock(idle):
+    async def go():
+        state = _open_picker()
+        news_bot._pending.pop(_Msg.message_id)
+        news_bot._cleanup(state)  # the ✕ Cancel path
+        await asyncio.sleep(0.2)
+    asyncio.run(go())
+    assert idle == []
+
+
+def test_nothing_ticked_publishes_nothing(idle):
+    async def go():
+        _open_picker(sel=frozenset())
+        await asyncio.sleep(0.2)
+    asyncio.run(go())
+    assert idle == []
+
+
+def test_a_picker_that_moved_on_is_left_alone(idle):
+    async def go():
+        state = _open_picker()
+        state["mode"] = "schedule"   # the time picker is open
+        await asyncio.sleep(0.2)
+    asyncio.run(go())
+    assert idle == []
+
+
+def test_zero_turns_the_idle_clock_off(published, monkeypatch):
+    monkeypatch.setattr(news_bot, "_AUTO_PUBLISH_S", 0)
+
+    async def go():
+        _open_picker()
         await asyncio.sleep(0.15)
     asyncio.run(go())
     assert published == []
     assert "⏱" not in news_bot._publish_prompt_text({"platforms": []})
+
+
+def test_the_picker_says_it_will_publish_by_itself(monkeypatch):
+    monkeypatch.setattr(news_bot, "_AUTO_PUBLISH_S", 300)
+    assert "5 min" in news_bot._publish_prompt_text({"platforms": []})

@@ -793,6 +793,7 @@ def _cleanup(state: dict) -> None:
         if task is not None and not task.done():
             task.cancel()
     _stop_countdown(state)
+    _disarm_auto_publish(state)
     for path in state.get("files", ()):
         try:
             os.remove(path)
@@ -961,6 +962,8 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                 return
             # New facts → new captions, rewritten onto the previews.
             _start_captions(reply.chat, state, state.get("renders") or [])
+            # A reply means the operator is here — restart the idle clock.
+            _arm_auto_publish(msg.get_bot(), state, reply)
             body = _publish_prompt_text(state)
             markup = branded.platform_keyboard(state["platforms"],
                                                state["sel_platforms"])
@@ -1150,7 +1153,61 @@ def _publish_prompt_text(state: dict) -> str:
     lines += _info_lines(state)
     if any(p["platform"] in ("ig", "fb") for p in state.get("platforms", ())):
         lines.append(_INFO_HINT)
+    if _AUTO_PUBLISH_S:
+        lines.append(f"⏱ publishes the ticked platforms by itself after "
+                     f"{_auto_min()} min untouched — any tap or reply "
+                     "restarts the clock, ✕ Cancel stops it")
     return "\n\n".join(lines)
+
+
+# The publish picker ships what it has ticked once it has sat this long with
+# nobody touching it — the renders are made and the plan is already approved,
+# so a post must not die in the group because the operator walked away
+# (brought back 2026-12-08 at the owner's request, after two rendered bundles
+# sat unpublished for days). AUTO_PUBLISH_S=0 turns it off; the lite render
+# bot never has it.
+_AUTO_PUBLISH_S = 0 if config.LITE else config.AUTO_PUBLISH_S
+
+
+def _auto_min() -> str:
+    return f"{_AUTO_PUBLISH_S / 60:g}"
+
+
+def _arm_auto_publish(bot, state: dict, message) -> None:
+    """(Re)start the idle clock on an open publish picker. Called when the
+    picker opens and on every tap or reply it takes, so it measures idleness,
+    not age."""
+    _disarm_auto_publish(state)
+    if _AUTO_PUBLISH_S and state.get("mode") == "publish":
+        state["auto_task"] = asyncio.create_task(
+            _auto_publish(bot, state, message))
+
+
+def _disarm_auto_publish(state: dict) -> None:
+    """Stop the idle clock — never the task running this very call, which is
+    the auto-publish itself on its way into the countdown."""
+    task = state.pop("auto_task", None)
+    if task is not None and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+
+
+async def _auto_publish(bot, state: dict, message) -> None:
+    try:
+        await asyncio.sleep(_AUTO_PUBLISH_S)
+    except asyncio.CancelledError:
+        return  # touched, published, scheduled or cancelled in the meantime
+    # Same guards as the button: still this picker's state, still publishing,
+    # and something to publish to.
+    if _pending.get(message.message_id) is not state or state.get("mode") != "publish":
+        return
+    if not state["sel_platforms"]:
+        log.info("auto-publish skipped: no platform ticked")
+        return
+    log.info("publish picker idle for %ss — publishing", _AUTO_PUBLISH_S)
+    state["auto_published"] = True
+    if not state.get("publisher"):
+        state["publisher"] = {"id": None, "name": "auto-publish"}
+    _start_countdown(bot, state, message)
 
 
 # Publishing never starts on the tap itself: the picker turns into a countdown
@@ -1166,14 +1223,19 @@ _COUNTDOWN_TICK_S = 10
 def _countdown_text(state: dict, left: int) -> str:
     ticked = [p["label"] for i, p in enumerate(state["platforms"])
               if i in state["sel_platforms"]]
-    lines = [f"🚀 publishing to {' · '.join(ticked)} in {int(left)} s",
-             "✕ Cancel stops every post — nothing has gone out yet"]
+    lines = []
+    if state.get("auto_published"):
+        lines.append(f"⏱ picker untouched for {_auto_min()} min")
+    lines += [f"🚀 publishing to {' · '.join(ticked)} in {int(left)} s",
+              "✕ Cancel stops every post — nothing has gone out yet"]
     return "\n\n".join(lines)
 
 
 def _start_countdown(bot, state: dict, message) -> None:
     """The 🚀 tap lands here: the picker becomes a countdown, and _do_publish
-    runs only if nobody cancels it. ✕ Cancel → _cleanup stops it."""
+    runs only if nobody cancels it. ✕ Cancel → _cleanup stops it. The idle
+    clock ends up here too."""
+    _disarm_auto_publish(state)
     _stop_countdown(state)
     state["mode"] = "countdown"
     state["countdown_task"] = asyncio.create_task(_countdown(bot, state, message))
@@ -1426,6 +1488,7 @@ async def _on_brand_callback(q, context, state: dict, verb: str) -> None:
     if verb.startswith("p:") and state.get("mode") == "publish":
         await q.answer()
         state["sel_platforms"] ^= {int(verb.split(":", 1)[1])}
+        _arm_auto_publish(context.bot, state, q.message)
         await q.edit_message_reply_markup(
             branded.platform_keyboard(state["platforms"],
                                       state["sel_platforms"]))
@@ -1444,6 +1507,9 @@ async def _on_brand_callback(q, context, state: dict, verb: str) -> None:
             await q.answer("Pick at least one platform.", show_alert=True)
             return
         await q.answer()
+        # The idle clock must not publish from under the time picker; Back
+        # re-arms it.
+        _disarm_auto_publish(state)
         state["mode"] = "schedule"
         await q.edit_message_text(
             schedule.picker_text(schedule.ticked_labels(
@@ -1467,6 +1533,7 @@ async def _on_brand_callback(q, context, state: dict, verb: str) -> None:
     if verb == "back" and state.get("mode") == "schedule":
         await q.answer()
         state["mode"] = "publish"
+        _arm_auto_publish(context.bot, state, q.message)
         await q.edit_message_text(
             _publish_prompt_text(state),
             reply_markup=branded.platform_keyboard(state["platforms"],
@@ -2121,6 +2188,9 @@ async def _do_render(q, context, state: dict) -> None:
     _pending.pop(q.message.message_id, None)
     _pending[prompt.message_id] = state
     await _after_render(context, state, prompt)
+    # No time was picked (or it couldn't be honoured): the picker is open for
+    # a hand pick, and publishes by itself if nobody touches it.
+    _arm_auto_publish(context.bot, state, prompt)
 
 
 async def _after_render(context, state: dict, prompt) -> None:
@@ -2293,6 +2363,9 @@ async def _do_render_card(q, context, state: dict) -> None:
     _pending.pop(q.message.message_id, None)
     _pending[prompt.message_id] = state
     await _after_render(context, state, prompt)
+    # No time was picked (or it couldn't be honoured): the picker is open for
+    # a hand pick, and publishes by itself if nobody touches it.
+    _arm_auto_publish(context.bot, state, prompt)
 
 
 # Telegram's limit on a media caption. A longer IG caption goes in a reply.
@@ -2525,6 +2598,7 @@ async def _publish_pairs(message, bot, state: dict) -> None:
     countdown and a scheduled post both end up here."""
     pairs = branded.expand(state["platforms"], state["sel_platforms"])
     _pending.pop(message.message_id, None)
+    _disarm_auto_publish(state)
     await message.edit_text(
         "⏳ publishing " + ", ".join(p["label"] for p in pairs) + " …")
 
@@ -2649,6 +2723,8 @@ async def _publish_pairs(message, bot, state: dict) -> None:
                 headline=r["headline"])
     state["failed_platforms"] = sorted(failed)
 
+    if state.get("auto_published"):
+        lines.insert(0, f"⏱ auto-published after {_auto_min()} min untouched")
     if state.get("note"):
         lines.insert(0, state["note"])
     if not (failed and state.get("bundle")):
@@ -2897,13 +2973,63 @@ def _slots_for(plan: dict) -> list:
 
 
 def _summary(bid: int, plan: dict, platforms, start=None,
-             scheduled: bool = False) -> str:
+             scheduled: bool = False, auto: bool = False) -> str:
+    """`auto`: a rendered bundle whose idle clock was just started — the
+    times shown are the ones it will really go out at, and it says so."""
+    auto = auto and bool(_AUTO_PUBLISH_S) and not scheduled
     start = start or (dt.datetime.now().astimezone()
-                      + dt.timedelta(seconds=config.BUNDLE_FIRST_POST_S))
+                      + dt.timedelta(seconds=config.BUNDLE_FIRST_POST_S
+                                     + (_AUTO_PUBLISH_S if auto else 0)))
     heads = {v: (d["state"].get("text") or "") for v, d in plan["videos"].items()}
+    notes = plan["notes"] + plan["failures"]
+    if not plan["slots"]:
+        pass   # nothing rendered: the caller says so
+    elif auto:
+        notes = notes + [f"⏱ NOT published yet — starts by itself in "
+                         f"{_auto_min()} min if nobody taps (🚀 Publish to "
+                         "pick a time, ✕ Cancel to stop it)"]
+    elif not scheduled:
+        notes = notes + ["⚠️ NOT published yet — tap 🚀 Publish, then a time"]
     return bundle.summary_text(bid, heads, plan["slots"], start,
-                               _platform_labels(platforms),
-                               plan["notes"] + plan["failures"], scheduled)
+                               _platform_labels(platforms), notes, scheduled)
+
+
+# A rendered bundle starts its timetable by itself once its summary has sat
+# _AUTO_PUBLISH_S with nobody tapping it — the same idle rule as the publish
+# picker. Any tap on the summary stops the clock; ⬅ Back from the time picker
+# and 🔀 Reshuffle start it again. In memory only: a bundle left "ready" across
+# a restart waits for a tap (/bundle re-posts it and restarts the clock).
+_bundle_auto: dict = {}
+
+
+def _disarm_bundle_auto(bid: int) -> None:
+    task = _bundle_auto.pop(bid, None)
+    if task is not None and not task.done() and task is not asyncio.current_task():
+        task.cancel()
+
+
+def _arm_bundle_auto(context, bid: int, message) -> None:
+    _disarm_bundle_auto(bid)
+    if _AUTO_PUBLISH_S:
+        _bundle_auto[bid] = asyncio.create_task(
+            _auto_publish_bundle(context, bid, message))
+
+
+async def _auto_publish_bundle(context, bid: int, message) -> None:
+    try:
+        await asyncio.sleep(_AUTO_PUBLISH_S)
+    except asyncio.CancelledError:
+        return  # tapped in the meantime
+    log.info("bundle #%d untouched for %ss — publishing", bid, _AUTO_PUBLISH_S)
+    try:
+        # claim_bundle inside is the guard: a bundle no longer "ready"
+        # (published, cancelled, reshuffling) is left alone.
+        await _publish_bundle(
+            context, bid, message,
+            publisher={"id": None, "name": "auto-publish"},
+            start_note=f"⏱ started by itself after {_auto_min()} min untouched")
+    except Exception:
+        log.exception("bundle #%d auto-publish failed", bid)
 
 
 async def _render_bundle(q, context, bid: int) -> None:
@@ -2993,8 +3119,9 @@ async def _render_bundle(q, context, bid: int) -> None:
                                reply_markup=bundle.open_keyboard(bid))
         await asyncio.to_thread(queue_store.claim_bundle, bid, "ready", "open")
         return
-    await status.edit_text(_summary(bid, plan, bndl["platforms"]),
+    await status.edit_text(_summary(bid, plan, bndl["platforms"], auto=True),
                            reply_markup=bundle.ready_keyboard(bid))
+    _arm_bundle_auto(context, bid, status)
 
 
 async def _reshuffle_bundle(q, context, bid: int) -> None:
@@ -3004,6 +3131,7 @@ async def _reshuffle_bundle(q, context, bid: int) -> None:
                                    "rendering"):
         await q.answer("This bundle can't be reshuffled now.", show_alert=True)
         return
+    _disarm_bundle_auto(bid)
     await q.answer()
     bndl = await asyncio.to_thread(queue_store.get_bundle, bid)
     plan = bndl["plan"]
@@ -3032,8 +3160,9 @@ async def _reshuffle_bundle(q, context, bid: int) -> None:
     plan["slots"] = _slots_for(plan)
     await asyncio.to_thread(queue_store.update_bundle, bid, plan=plan,
                             status="ready")
-    await q.edit_message_text(_summary(bid, plan, bndl["platforms"]),
+    await q.edit_message_text(_summary(bid, plan, bndl["platforms"], auto=True),
                               reply_markup=bundle.ready_keyboard(bid))
+    _arm_bundle_auto(context, bid, q.message)
 
 
 def _unused_files(plan: dict, used: set) -> list:
@@ -3052,6 +3181,7 @@ async def _publish_bundle(context, bid: int, message,
     slot. `start` is when the timetable begins (+1h/+3h/+6h or the next 🇺🇸
     slot, `start_note` saying which on the summary); None = ▶ Now, i.e.
     BUNDLE_FIRST_POST_S from now."""
+    _disarm_bundle_auto(bid)
     if not await asyncio.to_thread(queue_store.claim_bundle, bid, "ready",
                                    "scheduled"):
         return
@@ -3063,7 +3193,7 @@ async def _publish_bundle(context, bid: int, message,
     if start is None:
         start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(
             seconds=config.BUNDLE_FIRST_POST_S)
-    elif start_note:
+    if start_note:
         notes.append(start_note)
     for at, account, vid in plan["slots"]:
         b, r = brands.get(account), plan["renders"][vid][account]
@@ -3116,6 +3246,7 @@ async def _publish_bundle(context, bid: int, message,
 
 async def _cancel_bundle(q, bid: int) -> None:
     """✕ on an open or rendered bundle: nothing has been scheduled yet."""
+    _disarm_bundle_auto(bid)
     bndl = await asyncio.to_thread(queue_store.get_bundle, bid)
     status = bndl["status"] if bndl else "gone"
     if status not in ("open", "ready") or not await asyncio.to_thread(
@@ -3167,11 +3298,26 @@ async def _on_bundle_callback(q, context) -> None:
         await _render_bundle(q, context, bid)
     elif verb == "pub":
         # 🚀 Publish only asks WHEN; the time buttons below publish.
+        # The idle clock stops while a time is being picked; Back restarts it.
+        _disarm_bundle_auto(bid)
+        log.info("bundle #%d: Publish tapped — asking when", bid)
         await q.answer()
-        await q.edit_message_reply_markup(bundle.when_keyboard(bid))
+        bndl = await asyncio.to_thread(queue_store.get_bundle, bid)
+        if bndl is None or bndl["status"] != "ready":
+            return
+        # Redrawn so it no longer promises to start by itself.
+        await q.edit_message_text(
+            _summary(bid, bndl["plan"], bndl["platforms"]),
+            reply_markup=bundle.when_keyboard(bid))
     elif verb == "back":
         await q.answer()
-        await q.edit_message_reply_markup(bundle.ready_keyboard(bid))
+        bndl = await asyncio.to_thread(queue_store.get_bundle, bid)
+        if bndl is None or bndl["status"] != "ready":
+            return
+        await q.edit_message_text(
+            _summary(bid, bndl["plan"], bndl["platforms"], auto=True),
+            reply_markup=bundle.ready_keyboard(bid))
+        _arm_bundle_auto(context, bid, q.message)
     elif verb == "now":
         await q.answer()
         await _publish_bundle(context, bid, q.message,
@@ -3339,8 +3485,10 @@ async def cmd_bundle(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     ready = await asyncio.to_thread(queue_store.bundles_with_status, "ready")
     if ready:
         b = ready[-1]
-        _track(await msg.reply_text(_summary(b["id"], b["plan"], b["platforms"]),
-                                    reply_markup=bundle.ready_keyboard(b["id"])))
+        sent = _track(await msg.reply_text(
+            _summary(b["id"], b["plan"], b["platforms"], auto=True),
+            reply_markup=bundle.ready_keyboard(b["id"])))
+        _arm_bundle_auto(context, b["id"], sent)
         return
     _track(await msg.reply_text("📦 no open bundle — tap 📦 Bundle on a "
                                 "video's card to start one"))
@@ -3461,6 +3609,7 @@ async def _schedule_post(context, state: dict, message, when: dt.datetime,
         return
 
     state["mode"] = "scheduled"  # nothing else may act on this picker now
+    _disarm_auto_publish(state)
     _pending.pop(message.message_id, None)
     renders = {r["path"] for r in state["renders"]}
     try:
