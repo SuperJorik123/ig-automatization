@@ -158,6 +158,56 @@ def assign(videos: list, accounts: list, history: dict | None = None,
     return _matching(used, sizes, accounts, history, rng), carried
 
 
+def rotation(videos: list, accounts: list, history: dict | None = None,
+             rng: random.Random | None = None) -> list:
+    """[{account: video}] per round — the ROTATION strategy (2026-12-11,
+    owner; JNN 2 + JNN 3): every account posts EVERY video, one per round, so
+    there are as many rounds as videos. Round r gives account i video
+    (i + r) mod V of a randomly ordered video list — round 1 is v1 v2 v3 v1 …,
+    round 2 shifts it by one (v2 v3 v1 v2 …), and so on, so in every round
+    the videos are spread as evenly as the split allows. A pair the
+    account's history says it already published is left out (that round it
+    posts nothing) — never the same video twice on one account."""
+    rng = rng or random.Random()
+    history = history or {}
+    accounts = list(dict.fromkeys(accounts))
+    order = list(videos)
+    rng.shuffle(order)
+    n = len(order)
+    rounds = []
+    for r in range(n):
+        rounds.append({a: order[(i + r) % n] for i, a in enumerate(accounts)
+                       if order[(i + r) % n] not in history.get(a, ())})
+    return rounds
+
+
+def plan_rounds(videos: list, accounts: list, history: dict | None = None,
+                rng: random.Random | None = None, tiers: list | None = None,
+                rotating: list | None = None) -> tuple[list, list]:
+    """([{account: video}] per round, carried videos).
+
+    Round 1 is everyone: the accounts in `rotating` take round 1 of
+    `rotation`, every other account gets `assign` (`tiers` = the numbered
+    groups that DON'T rotate, i.e. JNN 1's capped deal; GMN the even split).
+    Rounds 2… are the rotating accounts alone. With rotating accounts every
+    video is used, so nothing is carried."""
+    rng = rng or random.Random()
+    accounts = list(dict.fromkeys(accounts))
+    rot = [a for a in dict.fromkeys(rotating or ()) if a in accounts]
+    others = [a for a in accounts if a not in rot]
+    first, carried = assign(videos, others, history, rng, tiers=tiers)
+    if not rot or not videos:
+        return [first], carried
+    rounds = rotation(videos, rot, history, rng)
+    first.update(rounds[0])
+    return [first] + rounds[1:], []
+
+
+def pairs(rounds: list) -> list:
+    """Every (account, video) of every round, once each."""
+    return list(dict.fromkeys((a, v) for rnd in rounds for a, v in rnd.items()))
+
+
 def copies(assignment: dict) -> dict:
     """{video: how many accounts got it}."""
     out = {}
@@ -201,6 +251,17 @@ def timetable(assignment: dict, rng: random.Random | None = None,
         out.append((t, account, video))
         last = video
         t += int(rng.uniform(*gap))
+    return out
+
+
+def round_timetable(rounds: list, rng: random.Random | None = None,
+                    gap=(60, 180), round_gap: int = 3 * 3600) -> list:
+    """`timetable` for each round, round r starting r × `round_gap` after the
+    first (an empty round keeps its place — the next one doesn't move up)."""
+    rng = rng or random.Random()
+    out = []
+    for r, rnd in enumerate(rounds):
+        out += timetable(rnd, rng, gap, first=r * int(round_gap))
     return out
 
 
@@ -270,7 +331,9 @@ def open_keyboard(bundle_id: int) -> InlineKeyboardMarkup:
 def fmt_offset(seconds: int, start) -> str:
     """A slot as a local clock time, given the timetable's start datetime."""
     import datetime as _dt
-    return (start + _dt.timedelta(seconds=seconds)).strftime("%H:%M")
+    at = start + _dt.timedelta(seconds=seconds)
+    days = (at.date() - start.date()).days
+    return at.strftime("%H:%M") + (f" (+{days}d)" if days else "")
 
 
 def summary_text(bundle_id: int, headlines: dict, slots: list, start,
@@ -284,11 +347,13 @@ def summary_text(bundle_id: int, headlines: dict, slots: list, start,
     by_video = {v: [] for v in order}
     for at, account, video in sorted(slots):
         by_video[video].append(f"{account} {fmt_offset(at, start)}")
-    n_acc = len(slots)
+    n_acc = len({a for _, a, _ in slots})
+    n_posts = len(slots)
     share = " / ".join(str(len(by_video[v])) for v in order)
+    posts = f", {n_posts} posts" if n_posts != n_acc else ""
     head = (f"📦 Bundle #{bundle_id} {'scheduled' if scheduled else 'ready'}: "
             f"{len(order)} video{'s' if len(order) != 1 else ''} → {n_acc} "
-            f"account{'s' if n_acc != 1 else ''} ({share})")
+            f"account{'s' if n_acc != 1 else ''}{posts} ({share})")
     lines = [head]
     for i, v in enumerate(order, 1):
         lines.append(f"video {i} — {headlines.get(v, '?')}")

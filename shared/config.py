@@ -470,6 +470,12 @@ BUNDLE_GAP_MIN_S = _int_env("BUNDLE_GAP_MIN_S", 60)
 BUNDLE_GAP_MAX_S = _int_env("BUNDLE_GAP_MAX_S", 180)
 # (No per-video copy cap any more — BUNDLE_MAX_COPIES / BUNDLE_COPY_WINDOW_S
 # were removed 2026-11-25, owner.)
+# Numbered groups from this one up (JNN 2, JNN 3, …) ROTATE (2026-12-11,
+# owner): every bundle video goes on every one of their accounts, one video
+# per round, BUNDLE_ROUND_GAP_S apart (round 1 with everyone else). Lower
+# groups (JNN 1) keep the capped deal, GMN the even split. 0 = no rotation.
+BUNDLE_ROTATE_FROM = _int_env("BUNDLE_ROTATE_FROM", 2)
+BUNDLE_ROUND_GAP_S = _int_env("BUNDLE_ROUND_GAP_S", 3 * 3600)
 # The first bundle post goes out this long after 🚀 Publish — room to cancel.
 BUNDLE_FIRST_POST_S = _int_env("BUNDLE_FIRST_POST_S", 120)
 

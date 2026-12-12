@@ -45,11 +45,7 @@ def tier_number(name: str):
     return None
 
 
-def tier_order(brands: list, names: list) -> list:
-    """The numbered groups' members among `names`, as lists of brand names:
-    groups by number ascending (JNN 1 first), members in `names` order. A
-    name in no numbered group is left out — that's bundle.assign's cue to
-    give it the old even split (GMN)."""
+def _tiers(brands: list, names: list) -> dict:
     group = {b["name"]: group_of(b) for b in brands}
     by_tier: dict[tuple, list] = {}
     for n in names:
@@ -57,7 +53,26 @@ def tier_order(brands: list, names: list) -> list:
         t = tier_number(g)
         if t is not None:
             by_tier.setdefault((t, g), []).append(n)
-    return [by_tier[k] for k in sorted(by_tier)]
+    return by_tier
+
+
+def tier_order(brands: list, names: list, below: int | None = None) -> list:
+    """The numbered groups' members among `names`, as lists of brand names:
+    groups by number ascending (JNN 1 first), members in `names` order. A
+    name in no numbered group is left out — that's bundle.assign's cue to
+    give it the old even split (GMN). `below`: only groups numbered under it
+    (the ones at or above it rotate — see rotation_order)."""
+    by_tier = _tiers(brands, names)
+    return [by_tier[k] for k in sorted(by_tier)
+            if below is None or k[0] < below]
+
+
+def rotation_order(brands: list, names: list, from_tier: int) -> list:
+    """The members of the numbered groups numbered `from_tier` and up (JNN 2,
+    JNN 3, …), flat, group by group — bundle.rotation's account order.
+    2026-12-11, owner: these groups post EVERY bundle video, one per round."""
+    by_tier = _tiers(brands, names)
+    return [n for k in sorted(by_tier) if k[0] >= from_tier for n in by_tier[k]]
 
 
 def _handle(value) -> str:

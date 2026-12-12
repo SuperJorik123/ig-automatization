@@ -2887,9 +2887,18 @@ async def _on_bundle_line(q, context, state: dict, verb: str) -> None:
                                 state["bundle_video"], status="removed")
         _pending.pop(q.message.message_id, None)
         _cleanup(state)
-        n = len(await asyncio.to_thread(queue_store.bundle_videos,
-                                        state["bundle_id"]))
-        await q.edit_message_text(f"🗑 removed from bundle #{state['bundle_id']}"
+        bid = state["bundle_id"]
+        n = len(await asyncio.to_thread(queue_store.bundle_videos, bid))
+        if n == 0 and await asyncio.to_thread(queue_store.claim_bundle, bid,
+                                              "open", "cancelled"):
+            # An empty bundle is no bundle: close it, so the next video
+            # opens the normal plan card instead of joining it.
+            log.info("bundle #%d closed — its last video was removed", bid)
+            await q.edit_message_text(
+                f"🗑 removed — bundle #{bid} was empty, so it's closed. "
+                "The next video opens a normal card.")
+            return
+        await q.edit_message_text(f"🗑 removed from bundle #{bid}"
                                   f" — {n} video{'s' if n != 1 else ''} left")
         return
     if verb == "bgo":
@@ -2921,17 +2930,41 @@ def _platform_labels(keys) -> list:
     return [names.get(k, k) for k in keys]
 
 
-async def _render_pairs(bot, chat, bid: int, states: dict, assignment: dict,
+def _plan_rounds(order: list, accounts: list, hist: dict) -> tuple[list, list]:
+    """bundle.plan_rounds with the groups: numbered groups under
+    BUNDLE_ROTATE_FROM (JNN 1) get the capped deal, the ones from it up
+    (JNN 2, JNN 3) rotate."""
+    rf = config.BUNDLE_ROTATE_FROM
+    tiers = groups.tier_order(config.BRANDS, accounts, below=rf or None)
+    rot = groups.rotation_order(config.BRANDS, accounts, rf) if rf else []
+    return bundle.plan_rounds(order, accounts, hist, tiers=tiers, rotating=rot)
+
+
+def _rounds_note(rounds: list) -> list:
+    """The summary line saying a bundle rotates, or nothing."""
+    if len(rounds) < 2:
+        return []
+    rot = set(a for rnd in rounds[1:] for a in rnd)
+    by_name = {b["name"]: b for b in config.BRANDS}
+    names = sorted({groups.group_of(by_name.get(a, {})) or a for a in rot})
+    hours = config.BUNDLE_ROUND_GAP_S / 3600
+    gap = f"{hours:g} h" if hours >= 1 else f"{config.BUNDLE_ROUND_GAP_S // 60} min"
+    return [f"🔁 {' · '.join(names)} rotate: every video on every account, "
+            f"{len(rounds)} rounds {gap} apart"]
+
+
+async def _render_pairs(bot, chat, bid: int, states: dict, pairs: list,
                         plan: dict, platforms) -> None:
-    """Render and caption every (video, account) pair of `assignment` that
+    """Render and caption every (account, video) pair in `pairs` that
     `plan["renders"]` doesn't have yet — per video, exactly the single-post
     pipeline (`_render_video`, `_ig_captions`) for that video's accounts."""
     accounts = {b["name"]: b for b in _bundle_accounts()}
     folder = os.path.join(_BUNDLE_DIR, str(bid))
     for vid, state in states.items():
         have = plan["renders"].setdefault(vid, {})
-        want = [accounts[a] for a, v in assignment.items()
-                if v == vid and a not in have and a in accounts]
+        want = [accounts[a] for a in dict.fromkeys(
+                    a for a, v in pairs if v == vid)
+                if a not in have and a in accounts]
         if not want:
             continue
         n = plan["videos"][vid]["n"]
@@ -2966,10 +2999,15 @@ async def _render_pairs(bot, chat, bid: int, states: dict, assignment: dict,
 
 
 def _slots_for(plan: dict) -> list:
-    rendered = {a: v for a, v in plan["assignment"].items()
-                if a in plan["renders"].get(v, {})}
-    return bundle.timetable(
-        rendered, gap=(config.BUNDLE_GAP_MIN_S, config.BUNDLE_GAP_MAX_S))
+    rounds = [{a: v for a, v in rnd.items() if a in plan["renders"].get(v, {})}
+              for rnd in [plan["assignment"]] + list(plan.get("rounds") or ())]
+    return bundle.round_timetable(
+        rounds, gap=(config.BUNDLE_GAP_MIN_S, config.BUNDLE_GAP_MAX_S),
+        round_gap=config.BUNDLE_ROUND_GAP_S)
+
+
+def _plan_pairs(plan: dict) -> list:
+    return bundle.pairs([plan["assignment"]] + list(plan.get("rounds") or ()))
 
 
 def _summary(bid: int, plan: dict, platforms, start=None,
@@ -3072,8 +3110,8 @@ async def _render_bundle(q, context, bid: int) -> None:
     accounts = [b["name"] for b in _bundle_accounts()]
     keys = {v: states[v].get("video_key") or "" for v in order}
     hist = await asyncio.to_thread(_history, accounts, keys)
-    assignment, carried = bundle.assign(
-        order, accounts, hist, tiers=groups.tier_order(config.BRANDS, accounts))
+    rounds, carried = _plan_rounds(order, accounts, hist)
+    assignment = rounds[0]
     notes = []
     if carried:
         new_bid = await asyncio.to_thread(queue_store.open_bundle, CHAT_ID,
@@ -3093,17 +3131,21 @@ async def _render_bundle(q, context, bid: int) -> None:
         notes.append(f"⚠️ {a} has posted video "
                      f"{order.index(assignment[a]) + 1} before — no other "
                      "way to fill every account")
+    notes += _rounds_note(rounds)
     chat = q.message.chat
-    status = _track(await chat.send_message(
-        f"⏳ rendering bundle #{bid}: {len(order)} video"
-        f"{'s' if len(order) != 1 else ''} → {len(assignment)} accounts …"))
-    plan = {"assignment": assignment, "renders": {}, "notes": notes,
-            "failures": [], "slots": [],
+    plan = {"assignment": assignment, "rounds": rounds[1:], "renders": {},
+            "notes": notes, "failures": [], "slots": [],
             "videos": {v: {"n": i + 1, "state": _persistable(states[v])}
                        for i, v in enumerate(order)}}
+    todo = _plan_pairs(plan)
+    n_acc = len({a for a, _ in todo})
+    status = _track(await chat.send_message(
+        f"⏳ rendering bundle #{bid}: {len(order)} video"
+        f"{'s' if len(order) != 1 else ''} → {n_acc} accounts"
+        + (f", {len(todo)} renders" if len(todo) != n_acc else "") + " …"))
     try:
         with _busy("rendering a bundle"):
-            await _render_pairs(context.bot, chat, bid, states, assignment,
+            await _render_pairs(context.bot, chat, bid, states, todo,
                                 plan, bndl["platforms"])
     except Exception as exc:
         log.exception("bundle #%d render failed", bid)
@@ -3141,19 +3183,17 @@ async def _reshuffle_bundle(q, context, bid: int) -> None:
     accounts = [b["name"] for b in _bundle_accounts()]
     keys = {v: states[v].get("video_key") or "" for v in order}
     hist = await asyncio.to_thread(_history, accounts, keys)
-    old = plan["assignment"]
+    old = [plan["assignment"]] + list(plan.get("rounds") or ())
     for _ in range(10):   # a re-draw that changes nothing is no reshuffle
-        assignment, _carried = bundle.assign(
-            order, accounts, hist,
-            tiers=groups.tier_order(config.BRANDS, accounts))
-        if assignment != old or len(order) == 1:
+        rounds, _carried = _plan_rounds(order, accounts, hist)
+        if rounds != old or len(order) == 1:
             break
-    plan.update(assignment=assignment, failures=[])
+    plan.update(assignment=rounds[0], rounds=rounds[1:], failures=[])
     await q.edit_message_text(f"⏳ reshuffling bundle #{bid} …")
     try:
         with _busy("rendering a bundle"):
             await _render_pairs(context.bot, q.message.chat, bid, states,
-                                assignment, plan, bndl["platforms"])
+                                _plan_pairs(plan), plan, bndl["platforms"])
     except Exception as exc:
         log.exception("bundle #%d reshuffle failed", bid)
         plan["failures"].append(f"❌ render stopped: {str(exc)[:200]}")
@@ -3188,7 +3228,9 @@ async def _publish_bundle(context, bid: int, message,
     bndl = await asyncio.to_thread(queue_store.get_bundle, bid)
     plan = bndl["plan"]
     brands = {b["name"]: b for b in branded.available_brands(config.BRANDS)}
-    copies = bundle.copies({a: v for _, a, v in plan["slots"]})
+    copies = {}
+    for _, _a, v in plan["slots"]:   # an account may post several (rotation)
+        copies[v] = copies.get(v, 0) + 1
     notes, used = [], set()
     if start is None:
         start = dt.datetime.now(dt.timezone.utc) + dt.timedelta(

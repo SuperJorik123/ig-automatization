@@ -236,10 +236,22 @@ def test_remove_this_one(env):
     asyncio.run(news_bot._on_brand_callback(_Q(lines[1]), env.ctx, state, "bx"))
     assert len(env.store.bundle_videos(b["id"])) == 1
     assert lines[1].message_id not in news_bot._pending
+    assert env.store.current_bundle(news_bot.CHAT_ID)["id"] == b["id"]
+
+
+def test_removing_the_last_video_closes_the_bundle(env):
+    # An empty bundle is closed, so the next video gets a normal plan card.
+    b, lines = _start(env, 2)
+    for line in lines:
+        state = news_bot._pending[line.message_id]
+        asyncio.run(news_bot._on_brand_callback(_Q(line), env.ctx, state, "bx"))
+    assert env.store.get_bundle(b["id"])["status"] == "cancelled"
+    assert env.store.current_bundle(news_bot.CHAT_ID) is None
+    assert "closed" in lines[-1].edits[-1][0]
 
 
 # --------------------------------------------------------------------------- #
-# render                                                                      #
+# render                                                                     #
 # --------------------------------------------------------------------------- #
 
 
@@ -587,8 +599,9 @@ def test_insights_are_stored_or_the_missing_permission_reported(env, monkeypatch
     assert rows[0]["insights_24h"]["error"].startswith("missing permission")
 
 
-def test_jnn_groups_get_each_video_on_at_most_three_accounts(env, monkeypatch):
+def test_jnn_1_keeps_the_capped_deal_when_rotation_is_off(env, monkeypatch):
     # brand0-8 in JNN 1/2/3, brand9 in GMN (untouched: it still gets a video).
+    monkeypatch.setattr(config, "BUNDLE_ROTATE_FROM", 0)
     for i, b in enumerate(config.BRANDS):
         b["group"] = f"JNN {i // 3 + 1}" if i < 9 else "GMN"
     b, lines = _start(env, 2)
@@ -599,6 +612,45 @@ def test_jnn_groups_get_each_video_on_at_most_three_accounts(env, monkeypatch):
     assert sorted(a[x] for x in ("brand0", "brand1", "brand2")) == \
         sorted([v[1], v[1], v[2]])
     assert not {"brand6", "brand7", "brand8"} & set(a)        # JNN 3 idle
-    assert "brand9" in a
+    assert "brand9" in a and plan["rounds"] == []
     jnn = [a[x] for x in a if x != "brand9"]
     assert jnn.count(v[1]) == 3 and jnn.count(v[2]) == 3
+
+
+def test_jnn_2_and_3_rotate_every_video_onto_every_account(env):
+    # 2026-12-11, owner: JNN 1 as before, JNN 2 + JNN 3 post every video,
+    # one per round, rounds BUNDLE_ROUND_GAP_S apart; GMN as before.
+    for i, b in enumerate(config.BRANDS):
+        b["group"] = f"JNN {i // 3 + 1}" if i < 9 else "GMN"
+    b, lines = _start(env, 3)
+    _render(env, b, lines)
+    plan = env.store.get_bundle(b["id"])["plan"]
+    v = {d["n"]: vid for vid, d in plan["videos"].items()}
+    a, rounds = plan["assignment"], plan["rounds"]
+    assert sorted(a[x] for x in ("brand0", "brand1", "brand2")) == \
+        sorted(v.values())                                    # JNN 1: one each
+    assert "brand9" in a and len(rounds) == 2
+    rot = [f"brand{i}" for i in range(3, 9)]
+    for acc in rot:
+        got = [a[acc]] + [r[acc] for r in rounds]
+        assert sorted(got) == sorted(v.values())              # every video once
+    for r in rounds:
+        assert set(r) == set(rot)                             # rounds 2+: only them
+    assert "🔁 JNN 2 · JNN 3 rotate" in _summary_msg(env).edits[-1][0]
+
+    summary = _summary_msg(env)
+    asyncio.run(news_bot._publish_bundle(env.ctx, b["id"], summary))
+    rows = env.store.scheduled_for_bundle(b["id"], "pending")
+    assert len(rows) == 10 + 2 * 6
+    t0 = rows[0]["due_at"]
+    offs = sorted(int((r["due_at"] - t0).total_seconds()) for r in rows)
+    gap = config.BUNDLE_ROUND_GAP_S
+    assert sum(1 for o in offs if o < gap) == 10
+    assert sum(1 for o in offs if gap <= o < 2 * gap) == 6
+    assert sum(1 for o in offs if o >= 2 * gap) == 6
+    # Each render is its own file: no account posts one file twice.
+    paths = [r["payload"]["renders"][0]["path"] for r in rows]
+    assert len(set(paths)) == len(paths)
+    assert {r["payload"]["bundle"]["copy_count"] for r in rows} == {
+        sum(1 for r2 in rows if r2["payload"]["bundle"]["video_key"]
+            == r["payload"]["bundle"]["video_key"]) for r in rows}

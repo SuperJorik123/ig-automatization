@@ -177,3 +177,12 @@ def test_tier_order_lists_numbered_groups_in_priority_order():
 def test_tier_order_is_empty_without_numbered_groups():
     brands = [_brand("a", "JNN"), _brand("b", "GMN")]
     assert groups.tier_order(brands, ["a", "b"]) == []
+
+
+def test_tier_order_below_and_rotation_order_split_the_numbered_groups():
+    brands = [_brand("w2", "JNN 2"), _brand("f1", "JNN 1"), _brand("d3", "JNN 3"),
+              _brand("m", "GMN"), _brand("a2", "JNN 2")]
+    names = ["f1", "a2", "w2", "d3", "m"]
+    assert groups.tier_order(brands, names, below=2) == [["f1"]]
+    assert groups.rotation_order(brands, names, 2) == ["a2", "w2", "d3"]
+    assert groups.rotation_order(brands, names, 4) == []

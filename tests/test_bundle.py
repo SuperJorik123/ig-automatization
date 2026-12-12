@@ -269,3 +269,79 @@ def test_report_text_is_laid_out_like_the_views_report():
 def test_report_text_escapes_account_names():
     rows = [dict(ROWS[0], account="a<b>")]
     assert "a&lt;b&gt;" in bundle.report_text(rows, "x")
+
+
+# --- rotation: JNN 2 + JNN 3 (2026-12-11) ------------------------------------
+
+ROT = ["r1", "r2", "r3", "r4", "r5", "r6"]
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 5, 7])
+def test_rotation_puts_every_video_on_every_account_once(n):
+    videos = [f"v{i}" for i in range(n)]
+    rounds = bundle.rotation(videos, ROT, rng=random.Random(n))
+    assert len(rounds) == n
+    for acc in ROT:
+        assert sorted(r[acc] for r in rounds) == sorted(videos)
+    for r in rounds:   # every round spreads the videos as evenly as it can
+        counts = bundle.copies(r)
+        assert max(counts.values()) - min(counts.values()) <= 1
+
+
+def test_rotation_shifts_by_one_video_each_round():
+    rounds = bundle.rotation(["a", "b", "c"], ROT, rng=random.Random(1))
+    order = [rounds[0][x] for x in ROT[:3]]
+    assert [rounds[0][x] for x in ROT] == order * 2          # v1 v2 v3 v1 v2 v3
+    assert [rounds[1][x] for x in ROT[:3]] == order[1:] + order[:1]
+    assert [rounds[2][x] for x in ROT[:3]] == order[2:] + order[:2]
+
+
+def test_rotation_never_reposts_what_history_says_was_posted():
+    rounds = bundle.rotation(["a", "b"], ROT, {"r1": {"a"}},
+                             rng=random.Random(3))
+    assert [r.get("r1") for r in rounds].count("a") == 0
+    assert [r.get("r1") for r in rounds].count("b") == 1
+
+
+def test_plan_rounds_keeps_jnn_1_and_gmn_and_rotates_the_rest():
+    tier1 = ["a1", "a2", "a3"]
+    gmn = ["g1", "g2"]
+    accounts = tier1 + ROT + gmn
+    rounds, carried = bundle.plan_rounds(["v1", "v2", "v3"], accounts,
+                                         rng=random.Random(5), tiers=[tier1],
+                                         rotating=ROT)
+    assert carried == [] and len(rounds) == 3
+    assert set(rounds[0]) == set(accounts)
+    assert sorted(rounds[0][a] for a in tier1) == ["v1", "v2", "v3"]
+    assert set(rounds[1]) == set(ROT) == set(rounds[2])
+
+
+def test_plan_rounds_without_rotation_is_assign():
+    rounds, carried = bundle.plan_rounds(["v1", "v2"], ACCOUNTS,
+                                         rng=random.Random(1))
+    assert len(rounds) == 1 and set(rounds[0]) == set(ACCOUNTS) and not carried
+
+
+def test_plan_rounds_uses_every_video_when_rotation_takes_them():
+    videos = [f"v{i}" for i in range(12)]
+    rounds, carried = bundle.plan_rounds(videos, ["a1"] + ROT, tiers=[["a1"]],
+                                         rotating=ROT)
+    assert carried == [] and len(rounds) == 12
+
+
+def test_round_timetable_starts_each_round_a_gap_later():
+    rounds = [{"a": "v1", "b": "v2"}, {"a": "v2", "b": "v1"}, {}, {"a": "v3"}]
+    slots = bundle.round_timetable(rounds, random.Random(1), gap=(60, 180),
+                                   round_gap=3600)
+    assert [s[0] // 3600 for s in slots] == [0, 0, 1, 1, 3]
+    assert bundle.pairs(rounds) == [("a", "v1"), ("b", "v2"), ("a", "v2"),
+                                    ("b", "v1"), ("a", "v3")]
+
+
+def test_summary_counts_accounts_and_posts_and_marks_the_next_day():
+    import datetime as dt
+    start = dt.datetime(2026, 10, 18, 22, 0)
+    slots = [(0, "acc0", "a"), (60, "acc1", "b"), (3 * 3600, "acc0", "b")]
+    text = bundle.summary_text(1, {"a": "A", "b": "B"}, slots, start, ["IG"])
+    assert "2 videos → 2 accounts, 3 posts (1 / 2)" in text
+    assert "acc0 01:00 (+1d)" in text
