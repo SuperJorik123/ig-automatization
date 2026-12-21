@@ -66,7 +66,11 @@ if not os.path.isabs(SHARED_ENV_FILE):
     SHARED_ENV_FILE = os.path.join(ROOT_DIR, SHARED_ENV_FILE)
 from dotenv import dotenv_values  # noqa: E402
 from shared import sides as _sides  # noqa: E402
-if os.path.isfile(SHARED_ENV_FILE) and SHARED_ENV_FILE != ENV_FILE:
+# The lite render bot never reads it: it is handed to someone who only renders,
+# and keeps loading .env.lite alone, exactly as before.
+_LITE_ENV = os.environ.get("BOT_MODE", "").strip().lower() == "lite"
+if (os.path.isfile(SHARED_ENV_FILE) and SHARED_ENV_FILE != ENV_FILE
+        and not _LITE_ENV):
     _bad = _sides.shared_violations(dotenv_values(SHARED_ENV_FILE))
     if _bad:
         raise SystemExit(f"{SHARED_ENV_FILE} holds one side's settings — move "

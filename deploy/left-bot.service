@@ -1,0 +1,24 @@
+# /etc/systemd/system/left-bot.service — the LEFT WING news bot.
+# Same checkout and code as news-bot (Right Wing); everything that differs is
+# in .env.left (template: deploy/left-bot.env.example), loaded over
+# .env.shared (template: deploy/shared.env.example). See docs/DEPLOY.md
+# "Two sides".
+#
+#   cp deploy/left-bot.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now left-bot
+#   journalctl -u left-bot -f
+[Unit]
+Description=Left Wing news bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/ig-automatization2
+Environment=ENV_FILE=/opt/ig-automatization2/.env.left
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/ig-automatization2/.venv/bin/python modules/telegram/news_bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

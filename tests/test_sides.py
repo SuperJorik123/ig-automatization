@@ -13,7 +13,8 @@ from shared import credentials, sides
 
 def test_is_side_key():
     for key in ("BRAND_WSWIRE_TG", "TWITTER_X_ACCESS_TOKEN", "IG_GRAPH_A_USER_ID",
-                "TELEGRAM_CHAT_ID", "BRANDS", "TG_DATA_DIR", "NEWS_BOT_TOKEN"):
+                "TELEGRAM_CHAT_ID", "BRANDS", "TG_DATA_DIR", "NEWS_BOT_TOKEN",
+                "TELEGRAM_BOT_TOKEN"):
         assert sides.is_side_key(key), key
     for key in ("BRAND_RENDER_BATCH", "BRAND_CRF", "OPENROUTER_API_KEY",
                 "APIFY_TOKEN", "TELEGRAM_API_ID", "SIDES"):
@@ -157,3 +158,19 @@ def test_same_chat_id():
 
 def test_unknown_me():
     assert "not one of SIDES" in _check(*_base(), me="centre")[0]
+
+
+def test_same_token_through_fallback():
+    envs, brands = _base()
+    envs[".env.right"].pop("NEWS_BOT_TOKEN")
+    envs[".env.right"]["TELEGRAM_BOT_TOKEN"] = "l"
+    assert any("NEWS_BOT_TOKEN" in p for p in _check(envs, brands))
+
+
+def test_applies():
+    sd = {"right": (".env.right", "c"), "left": (".env.left", "d")}
+    root = sides.ROOT_DIR
+    assert not sides.applies("", os.path.join(root, ".env"), sd)
+    assert sides.applies("", os.path.join(root, ".env.left"), sd)
+    assert sides.applies("left", os.path.join(root, ".env"), sd)
+    assert not sides.applies("left", os.path.join(root, ".env.left"), {})

@@ -39,6 +39,9 @@ RENDER_KNOBS = frozenset({"BRAND_RENDER_BATCH", "BRAND_PRESET", "BRAND_CRF",
 SIDE_KEYS = frozenset({
     "BRANDS", "IG_GRAPH_ACCOUNTS", "TG_DESTINATIONS", "YT_DESTINATIONS",
     "TW_DESTINATIONS", "NEWS_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TG_DATA_DIR",
+    # NEWS_BOT_TOKEN falls back to it (config.py): in .env.shared it would
+    # hand Right Wing's bot token to a side that left its own blank.
+    "TELEGRAM_BOT_TOKEN",
     "CREDENTIALS_DIR", "BUNDLE_ACCOUNTS", "PLAN_DEFAULT_GROUPS", "BOT_TAG",
     "BOT_SIDE", "BOT_MODE", "HEALTHCHECK_URL_NEWSBOT",
 })
@@ -135,6 +138,19 @@ def _resolve(root: str, path: str, default: str) -> str:
     return os.path.normcase(os.path.normpath(path))
 
 
+def applies(me: str, env_file: str, sides: dict, root: str = ROOT_DIR) -> bool:
+    """Whether this process is one of the sides: it names itself (BOT_SIDE) or
+    was started on one of SIDES' env files. A plain .env next to a
+    .env.shared is the old single-side setup and is not checked; a .env.left
+    that forgot BOT_SIDE IS checked (and refused, naming the missing side)."""
+    if not sides:
+        return False
+    if me:
+        return True
+    target = os.path.normcase(os.path.normpath(env_file))
+    return any(_resolve(root, env, env) == target for env, _ in sides.values())
+
+
 def cross_check(me: str, sides: dict, load_env, load_brands,
                 root: str = ROOT_DIR) -> list:
     """Problems that must stop a bot from starting, one line each. `sides` is
@@ -176,7 +192,10 @@ def cross_check(me: str, sides: dict, load_env, load_brands,
             ("NEWS_BOT_TOKEN", lambda v: (v or "").strip())):
         seen = {}
         for side in sides:
-            value = resolve(envs[side].get(key))
+            raw = envs[side].get(key)
+            if key == "NEWS_BOT_TOKEN" and not (raw or "").strip():
+                raw = envs[side].get("TELEGRAM_BOT_TOKEN")  # config's fallback
+            value = resolve(raw)
             if not value:
                 continue
             if value in seen:

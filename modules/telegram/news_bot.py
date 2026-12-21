@@ -137,6 +137,14 @@ def _lite_posting_config() -> list:
     return found
 
 
+from dotenv import dotenv_values as _dotenv_values  # noqa: E402
+from shared import credentials as _credentials, sides as _sides  # noqa: E402
+
+
+def _sides_applies() -> bool:
+    return _sides.applies(config.BOT_SIDE, config.ENV_FILE, config.SIDES)
+
+
 if config.LITE:
     if not config.BRANDS:
         raise SystemExit("lite mode: BRANDS is empty — set the one brand it renders")
@@ -153,13 +161,11 @@ elif not (config.TG_DESTINATIONS or config.YT_DESTINATIONS
         "and/or brand files"
     )
 
-if config.SIDES and not config.LITE:
+if not config.LITE and _sides_applies():
     # Right Wing / Left Wing: refuse to start if the two sides share a brand,
     # an account handle, a destination, a data dir, a chat or a token — the
     # whole point of two bots is that one side's clip can't reach the other's
     # accounts (shared/sides.py).
-    from dotenv import dotenv_values as _dotenv_values
-    from shared import credentials as _credentials, sides as _sides
     _problems = _sides.cross_check(config.BOT_SIDE, config.SIDES,
                                    _dotenv_values, _credentials.load)
     if _problems:
