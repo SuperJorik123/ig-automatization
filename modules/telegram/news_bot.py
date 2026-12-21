@@ -143,11 +143,27 @@ if config.LITE:
     if _lite_posting_config():
         raise SystemExit("lite mode must not have posting accounts, found: "
                          + ", ".join(_lite_posting_config()))
-elif not (config.TG_DESTINATIONS or config.YT_DESTINATIONS or config.TW_DESTINATIONS):
+elif not (config.TG_DESTINATIONS or config.YT_DESTINATIONS
+          or config.TW_DESTINATIONS or config.BRANDS):
+    # A side with brands only (Left Wing: ProBreakingNews on FB/YT, no as-is
+    # channels) is fine — the plan card publishes through the brands.
     raise SystemExit(
-        "No destinations in .env — set TG_DESTINATIONS (chat_id:lang), "
-        "YT_DESTINATIONS (yt_account:lang) and/or TW_DESTINATIONS (x_account:lang)"
+        "No destinations or brands in .env — set TG_DESTINATIONS (chat_id:lang), "
+        "YT_DESTINATIONS (yt_account:lang), TW_DESTINATIONS (x_account:lang) "
+        "and/or brand files"
     )
+
+if config.SIDES and not config.LITE:
+    # Right Wing / Left Wing: refuse to start if the two sides share a brand,
+    # an account handle, a destination, a data dir, a chat or a token — the
+    # whole point of two bots is that one side's clip can't reach the other's
+    # accounts (shared/sides.py).
+    from dotenv import dotenv_values as _dotenv_values
+    from shared import credentials as _credentials, sides as _sides
+    _problems = _sides.cross_check(config.BOT_SIDE, config.SIDES,
+                                   _dotenv_values, _credentials.load)
+    if _problems:
+        raise SystemExit("side check failed:\n  " + "\n  ".join(_problems))
 
 # Bot API refuses get_file above this size. Past it we go through the MTProto
 # user client (modules/telegram/mtproto.py, up to 2 GB); these two constants
@@ -4178,7 +4194,8 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 def main() -> None:
     # every logged ERROR -> one email to the operator; the tag is the subject
     # prefix, so the two bots' mails can be told apart in one inbox
-    errmail.install("lite-render-bot" if config.LITE else "news_bot")
+    errmail.install(config.BOT_TAG
+                    or ("lite-render-bot" if config.LITE else "news_bot"))
     _write_busy()  # nothing is running yet: clear a marker a crash left behind
     _sweep_orphans()
     queue_store.init()

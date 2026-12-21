@@ -509,3 +509,10 @@ def test_more_than_three_group_accounts_get_a_warning():
     # GMN is not touched: four GMN accounts is how GMN always posts.
     assert not any(l.startswith("⚠️") for l in
                    branded.plan_lines(brands, {5, 6, 7, 8}, ["ig"]))
+
+
+def test_default_groups_from_env():
+    from modules.telegram import branded
+    assert branded.parse_default_groups("Left") == ("Left",)
+    assert branded.parse_default_groups(" JNN 1 , JNN ") == ("JNN 1", "JNN")
+    assert branded.parse_default_groups("") == ("JNN 1", "JNN")

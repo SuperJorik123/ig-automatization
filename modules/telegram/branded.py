@@ -277,7 +277,18 @@ def countdown_keyboard() -> InlineKeyboardMarkup:
 # 2026-11-26: the old default, all of JNN, put one clip on eight identical
 # accounts and Instagram buried the copies. The first group that exists wins,
 # so a VPS whose credentials still say plain "JNN" keeps opening on JNN.
-DEFAULT_GROUPS = ("JNN 1", "JNN")
+HOUSE_DEFAULT_GROUPS = ("JNN 1", "JNN")
+
+
+def parse_default_groups(text: str) -> tuple:
+    """PLAN_DEFAULT_GROUPS ("Left", or "JNN 1,JNN") -> the groups a fresh plan
+    card tries in order. Blank = the Right Wing house default. Each side's bot
+    sets its own in its side env file (shared/sides.py)."""
+    groups_ = tuple(g.strip() for g in (text or "").split(",") if g.strip())
+    return groups_ or HOUSE_DEFAULT_GROUPS
+
+
+DEFAULT_GROUPS = parse_default_groups(os.environ.get("PLAN_DEFAULT_GROUPS", ""))
 DEFAULT_PLATFORMS = ("tw", "ig", "fb")
 # One video on more numbered-group accounts than this gets the ⚠️ line.
 MAX_SAME_VIDEO = 3
