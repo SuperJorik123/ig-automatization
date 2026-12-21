@@ -174,3 +174,9 @@ def test_applies():
     assert sides.applies("", os.path.join(root, ".env.left"), sd)
     assert sides.applies("left", os.path.join(root, ".env"), sd)
     assert not sides.applies("left", os.path.join(root, ".env.left"), {})
+
+
+def test_ig_refresh_writes_the_loaded_env_file():
+    from shared import config
+    from modules.instagram import graph
+    assert graph.ENV_PATH == config.ENV_FILE

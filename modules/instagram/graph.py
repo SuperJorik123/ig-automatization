@@ -64,7 +64,9 @@ CAPTION_MAX = 2200          # Instagram's caption ceiling
 POLL_S = 5                  # seconds between container status checks
 POLL_TIMEOUT_S = 600        # a reel transcode can take a few minutes
 HTTP_TIMEOUT_S = 60
-ENV_PATH = os.path.join(config.ROOT_DIR, ".env")
+# The env file THIS process loaded (.env, or .env.right / .env.left for the
+# two sides): a refreshed token must land where the bot reads it on restart.
+ENV_PATH = config.ENV_FILE
 
 
 class GraphError(RuntimeError):

@@ -32,7 +32,7 @@ import tweepy  # noqa: E402
 
 from modules.twitter.poster import _env_prefix, _get_account_env  # noqa: E402
 
-ENV_PATH = os.path.join(config.ROOT_DIR, ".env")
+ENV_PATH = config.ENV_FILE  # the side file when run with ENV_FILE=.env.right/.env.left
 
 
 def main() -> int:
