@@ -54,6 +54,33 @@ if not os.path.isabs(ENV_FILE):
     ENV_FILE = os.path.join(ROOT_DIR, ENV_FILE)
 load_dotenv(ENV_FILE)
 
+# Two sides (Right Wing / Left Wing, see shared/sides.py): each full news bot
+# reads its side file above (ENV_FILE=.env.right / .env.left) and then
+# .env.shared UNDERNEATH it — the keys both sides use. load_dotenv never
+# overrides, so the side file wins on a key both set. A side-only key (brand
+# lines, destinations, bot token, chat id, data dir…) in .env.shared would hand
+# it to both bots, so it refuses startup here. No .env.shared = nothing changes.
+SHARED_ENV_FILE = (os.environ.get("SHARED_ENV_FILE", "").strip()
+                   or ".env.shared")
+if not os.path.isabs(SHARED_ENV_FILE):
+    SHARED_ENV_FILE = os.path.join(ROOT_DIR, SHARED_ENV_FILE)
+from dotenv import dotenv_values  # noqa: E402
+from shared import sides as _sides  # noqa: E402
+if os.path.isfile(SHARED_ENV_FILE) and SHARED_ENV_FILE != ENV_FILE:
+    _bad = _sides.shared_violations(dotenv_values(SHARED_ENV_FILE))
+    if _bad:
+        raise SystemExit(f"{SHARED_ENV_FILE} holds one side's settings — move "
+                         f"them to .env.right / .env.left: {', '.join(_bad)}")
+    load_dotenv(SHARED_ENV_FILE)
+
+# SIDES (in .env.shared) declares both sides; BOT_SIDE (in a side file) says
+# which one this process is. A full news bot with SIDES set runs
+# sides.cross_check at startup. Empty = single-side setup, no check.
+BOT_SIDE = os.environ.get("BOT_SIDE", "").strip()
+SIDES = _sides.parse_sides(os.environ.get("SIDES", ""))
+# Error-mail tag; blank = news_bot's own default ("news_bot" / lite).
+BOT_TAG = os.environ.get("BOT_TAG", "").strip()
+
 # "full" (default) = the news bot with every feature; "lite" = the render-only
 # bot: video in, headline spell-fixed, optional edit:, branded render back into
 # its group, and nothing else — no publishing, scheduling, bundles, captions,
@@ -70,7 +97,9 @@ LITE = BOT_MODE == "lite"
 # No file = nothing changes; a malformed one raises here, at startup.
 # A lite bot never reads them: credentials/brands/ is shared by the checkout and
 # holds every brand's posting keys, which a render-only bot must not have.
-BRAND_ACCOUNTS = [] if LITE else credentials.apply()
+BRAND_ACCOUNTS = [] if LITE else credentials.apply(credentials.default_dir())
+# The brand-file directory this process loaded (CREDENTIALS_DIR or the default).
+CREDENTIALS_DIR = credentials.default_dir()
 
 # Single shared media queue. posts/ stays at the repo root; posts/posted/
 # holds archives. Both server.py and the platform posters read/write here.

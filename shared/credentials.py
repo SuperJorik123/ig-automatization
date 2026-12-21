@@ -65,6 +65,17 @@ import sys
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ACCOUNTS_DIR = os.path.join(ROOT_DIR, "credentials", "brands")
 
+
+def default_dir() -> str:
+    """The brand-file directory THIS process uses: CREDENTIALS_DIR (relative =
+    repo root) or credentials/brands/. Read at call time, so the Left Wing bot
+    (CREDENTIALS_DIR=credentials/brands_left in .env.left) loads, checks and
+    token-refreshes only its own side's files."""
+    path = os.environ.get("CREDENTIALS_DIR", "").strip()
+    if not path:
+        return ACCOUNTS_DIR
+    return path if os.path.isabs(path) else os.path.join(ROOT_DIR, path)
+
 # json field -> env var suffix, for the two platforms whose secrets live here.
 TWITTER_FIELDS = {
     "consumer_key": "CONSUMER_KEY",
@@ -110,7 +121,7 @@ def env_key(name: str) -> str:
 
 
 def brand_path(name: str, accounts_dir: str | None = None) -> str:
-    return os.path.join(accounts_dir or ACCOUNTS_DIR, f"{name}.json")
+    return os.path.join(accounts_dir or default_dir(), f"{name}.json")
 
 
 def _check_keys(where: str, block, allowed: set) -> None:
@@ -240,7 +251,7 @@ def load_brand(path: str) -> dict:
 def load(accounts_dir: str | None = None) -> dict:
     """Every credentials/brands/*.json -> {brand name: document}, in filename
     order. Missing directory = {} (the layout is opt-in)."""
-    accounts_dir = accounts_dir or ACCOUNTS_DIR
+    accounts_dir = accounts_dir or default_dir()
     if not os.path.isdir(accounts_dir):
         return {}
     brands = {}
@@ -281,7 +292,7 @@ def update_instagram_token(account: str, token: str, refreshed: str,
     file. Returns False when no brand file claims the account — the caller then
     falls back to rewriting the .env line, so a half-migrated setup still
     refreshes."""
-    accounts_dir = accounts_dir or ACCOUNTS_DIR
+    accounts_dir = accounts_dir or default_dir()
     for name, brand in load(accounts_dir).items():
         instagram = brand.get("instagram") or {}
         if not instagram:
@@ -401,13 +412,13 @@ def main(argv=None) -> int:
             return 1
         for name, brand in brands.items():
             _write(brand, brand_path(name))
-        print(f"wrote {len(brands)} file(s) to {ACCOUNTS_DIR}: "
+        print(f"wrote {len(brands)} file(s) to {default_dir()}: "
               f"{', '.join(brands) or '-'}")
         print("Check them with --check, then remove the migrated "
               "BRAND_*/TWITTER_*/IG_GRAPH_* lines from .env.")
         return 0
     try:
-        return _print_check(ACCOUNTS_DIR)
+        return _print_check(default_dir())
     except CredentialsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
