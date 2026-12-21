@@ -81,27 +81,6 @@ def test_download_refuses_when_not_ready(monkeypatch):
         asyncio.run(mtproto.download(-100123, 5, "/tmp/x"))
 
 
-# --- normalize_phone -------------------------------------------------------
-
-def test_local_number_gets_the_country_code():
-    """Telegram rejects the local form outright (PhoneNumberInvalidError)."""
-    assert mtproto.normalize_phone("078424624", "373") == "+37378424624"
-
-
-def test_already_international_forms_are_kept():
-    for raw in ("+37378424624", "37378424624", "0037378424624",
-                "+373 78 424 624", "+373-78-424-624"):
-        assert mtproto.normalize_phone(raw, "373") == "+37378424624"
-
-
-def test_leading_plus_wins_over_the_default_country_code():
-    assert mtproto.normalize_phone("+4478424624", "373") == "+4478424624"
-
-
-def test_empty_input_is_rejected():
-    import pytest as _pytest
-    with _pytest.raises(ValueError):
-        mtproto.normalize_phone("   ", "373")
 # --- own-message bookkeeping ----------------------------------------------
 # Past the Bot API's 50 MB cap the branded preview is sent from the USER
 # account, so it lands in the control group as an ordinary member message and

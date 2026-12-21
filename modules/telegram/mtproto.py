@@ -15,15 +15,13 @@ means the account must be a member of the chat — it is, it's your control grou
 
 Session: its own file. A Telethon session is a SQLite database that cannot be
 shared by two live processes, and collector.py holds `collector.session`. One
-interactive login, once:
+login, once, by QR — scanned from a phone already signed in to the account:
 
-    py modules/telegram/mtproto.py --login --qr      # scan with the phone
-    py modules/telegram/mtproto.py --login --phone 078424624
+    py modules/telegram/mtproto.py --login
 
-Prefer --qr. Telegram delivers login codes IN the app (never by SMS) whenever
-the account has an active session, and offers no fallback when that message
-can't be found; scanning a QR from Settings -> Devices sidesteps codes
-entirely. Local phone numbers are converted to international form for you.
+Login is QR ONLY (owner, 2026-12-21): the phone-number + code path is gone.
+Telegram delivers codes in the app rather than by SMS and often where nobody
+finds them; the QR is approved straight from Settings -> Devices.
 
 Everything degrades gracefully. No credentials, no session, or a failed
 download and `ensure_ready()` returns False — the caller falls back to the Bot
@@ -102,7 +100,8 @@ def unavailable_reason() -> str:
     if not (config.TELEGRAM_API_ID and config.TELEGRAM_API_HASH):
         return ("TELEGRAM_API_ID / TELEGRAM_API_HASH missing in .env "
                 "(get them at my.telegram.org)")
-    return "not logged in — run `py modules/telegram/mtproto.py --login` once"
+    return ("not logged in — run `py modules/telegram/mtproto.py --login` once "
+            "and scan the QR (Telegram → Settings → Devices → Link Desktop Device)")
 
 
 async def ensure_ready() -> bool:
@@ -228,62 +227,6 @@ async def send_video(chat_id: int, path: str, caption: str,
 # One-time login (--login)                                                    #
 # --------------------------------------------------------------------------- #
 
-# Country code assumed for a number typed in local form (leading 0). Moldova
-# by default — override in .env if the account's number is from elsewhere.
-DEFAULT_CC = (os.environ.get("TG_PHONE_CC", "373") or "373").lstrip("+")
-
-
-def normalize_phone(raw: str, default_cc: str = None) -> str:
-    """Local phone input -> the international form Telegram requires.
-
-    Telegram rejects anything else with PhoneNumberInvalidError, so a Moldovan
-    "078424624" has to become "+37378424624" before it ever leaves the machine:
-
-        078424624       -> +37378424624   (leading 0 = local, swap in the CC)
-        0037378424624   -> +37378424624   (00 = international prefix)
-        +373 78 424 624 -> +37378424624   (separators dropped)
-        37378424624     -> +37378424624   (already international, bare)
-    """
-    cc = (default_cc or DEFAULT_CC).lstrip("+")
-    digits = "".join(ch for ch in (raw or "") if ch.isdigit() or ch == "+")
-    if digits.startswith("+"):
-        return "+" + digits[1:]
-    if digits.startswith("00"):
-        return "+" + digits[2:]
-    if digits.startswith("0"):
-        return "+" + cc + digits[1:]
-    if not digits:
-        raise ValueError("no phone number given")
-    return "+" + digits
-
-
-def _delivery_hint(sent) -> str:
-    """Where Telegram says it put the code. This is the whole ballgame when
-    "the code never arrives": Telegram picks in-app delivery whenever the
-    account has an active session anywhere, and then `next_type` is None —
-    there is no SMS fallback to wait for, however long you stare at the phone.
-    """
-    kind = type(getattr(sent, "type", None)).__name__
-    n = getattr(getattr(sent, "type", None), "length", None)
-    where = {
-        "SentCodeTypeApp":
-            "IN THE TELEGRAM APP — not by SMS. Open Telegram on any device "
-            "that is already logged in as this account and read the chat "
-            "named 'Telegram' (blue check). Check ARCHIVED CHATS too — the "
-            "service chat is often buried there.",
-        "SentCodeTypeSms": "by SMS.",
-        "SentCodeTypeCall": "by phone call — pick up and note the digits.",
-        "SentCodeTypeFlashCall": "by flash call.",
-        "SentCodeTypeMissedCall": "by missed call — the code is the last "
-                                  "digits of the calling number.",
-    }.get(kind, f"via {kind or 'an unknown channel'}.")
-    if n:
-        where += f" The code is {n} digits."
-    if getattr(sent, "next_type", None) is None and kind == "SentCodeTypeApp":
-        where += " Telegram offers NO SMS fallback for this login."
-    return where
-
-
 def _print_qr(url: str) -> None:
     """Draw the login token as a QR in the terminal. `qrcode` is an optional
     dependency — without it the raw tg:// URL is still printed, which some
@@ -328,14 +271,10 @@ async def _qr_login(client) -> None:
             return
 
 
-async def _login_async(phone: str | None, force_sms: bool, qr: bool = False) -> None:
-    """Interactive login with a proper teardown. The old `with client:` form
-    left Telethon's loops running into a closed event loop on any failure,
-    which is what buried the real error under pages of asyncio noise."""
-    from getpass import getpass
-
-    from telethon import errors
-
+async def _login_async() -> None:
+    """QR login with a proper teardown. The old `with client:` form left
+    Telethon's loops running into a closed event loop on any failure, which is
+    what buried the real error under pages of asyncio noise."""
     os.makedirs(config.TG_DATA_DIR, exist_ok=True)
     client = TelegramClient(SESSION, int(config.TELEGRAM_API_ID),
                             config.TELEGRAM_API_HASH)
@@ -346,47 +285,7 @@ async def _login_async(phone: str | None, force_sms: bool, qr: bool = False) -> 
             print(f"already logged in as @{getattr(me, 'username', None) or me.id}"
                   f" — nothing to do ({SESSION})")
             return
-
-        if qr:
-            await _qr_login(client)
-            me = await client.get_me()
-            print(f"✅ logged in as @{getattr(me, 'username', None) or me.id} — "
-                  f"session saved to {SESSION}")
-            print("news_bot.py can now download and send files up to 2 GB.")
-            return
-
-        if not phone:
-            phone = input("Phone (078424624 or +37378424624): ")
-        try:
-            phone = normalize_phone(phone)
-        except ValueError as exc:
-            raise SystemExit(f"❌ {exc}")
-        print(f"→ dialling {phone}")
-
-        try:
-            sent = await client.send_code_request(phone, force_sms=force_sms)
-        except errors.PhoneNumberInvalidError:
-            raise SystemExit(
-                f"❌ Telegram says {phone} is not a valid number.\n"
-                f"   Local numbers need the country code: 078424624 is "
-                f"+{DEFAULT_CC}78424624.\n"
-                f"   If the account isn't a +{DEFAULT_CC} one, set TG_PHONE_CC "
-                f"in .env or type the number with a leading +.")
-        except errors.FloodWaitError as exc:
-            raise SystemExit(f"❌ too many attempts — Telegram wants "
-                             f"{exc.seconds}s ({exc.seconds // 60} min) of quiet first.")
-        print(f"📨 code sent {_delivery_hint(sent)}")
-
-        code = input("Code: ").strip()
-        try:
-            await client.sign_in(phone=phone, code=code)
-        except errors.SessionPasswordNeededError:
-            await client.sign_in(password=getpass("2FA password: "))
-        except errors.PhoneCodeInvalidError:
-            raise SystemExit("❌ wrong code — run --login again.")
-        except errors.PhoneCodeExpiredError:
-            raise SystemExit("❌ that code expired — run --login again.")
-
+        await _qr_login(client)
         me = await client.get_me()
         print(f"✅ logged in as @{getattr(me, 'username', None) or me.id} — "
               f"session saved to {SESSION}")
@@ -404,22 +303,13 @@ if __name__ == "__main__":
                         format="%(asctime)s %(levelname)s %(message)s")
     if "--login" not in sys.argv:
         raise SystemExit(
-            "usage: py modules/telegram/mtproto.py --login [--qr | --phone <number>] [--sms]\n"
-            "  --qr     scan a QR with an already-signed-in Telegram app.\n"
-            "           No code, no SMS — use this when in-app codes never arrive.\n"
-            "  --phone  skip the prompt; local form (078424624) is accepted\n"
-            "  --sms    ask Telegram for an SMS instead of an in-app code\n"
-            "           (only works as a RETRY after an in-app code was sent)")
+            "usage: py modules/telegram/mtproto.py --login\n"
+            "  draws a QR — scan it on a phone signed in to the account:\n"
+            "  Telegram → Settings → Devices → Link Desktop Device.")
     if not (config.TELEGRAM_API_ID and config.TELEGRAM_API_HASH):
         raise SystemExit("TELEGRAM_API_ID / TELEGRAM_API_HASH missing in .env "
                          "(get them at my.telegram.org)")
-    _phone = None
-    if "--phone" in sys.argv:
-        _i = sys.argv.index("--phone")
-        if _i + 1 >= len(sys.argv):
-            raise SystemExit("--phone needs a number after it")
-        _phone = sys.argv[_i + 1]
     try:
-        asyncio.run(_login_async(_phone, "--sms" in sys.argv, "--qr" in sys.argv))
+        asyncio.run(_login_async())
     except KeyboardInterrupt:
         print("\naborted — nothing was saved")
