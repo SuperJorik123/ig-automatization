@@ -1,14 +1,11 @@
 """Offline tests for modules/twitter/publisher — no X API, no OpenRouter.
 
 The pure logic worth breaking: X's length accounting (every URL = 23 chars),
-the word-boundary trim that never splits a URL, and the per-language
-translation cache in publish_tweets.
+the word-boundary trim that never splits a URL, and publish_tweets posting
+the caption as written (no translation since 2026-12-27).
 """
 
-import pytest
-
 from modules.twitter import publisher
-from modules.telegram import translator
 
 
 # --------------------------------------------------------------------------- #
@@ -65,10 +62,7 @@ def _dest(account, lang):
     return {"chat_id": account, "lang": lang, "regions": set()}
 
 
-def test_translation_cached_per_language(monkeypatch):
-    calls = []
-    monkeypatch.setattr(translator, "translate",
-                        lambda text, lang, src: (calls.append(lang), f"[{lang}] {text}")[-1])
+def test_every_account_gets_the_caption_as_written(monkeypatch):
     posted_captions = {}
 
     def fake_post(path, caption, account):
@@ -80,21 +74,11 @@ def test_translation_cached_per_language(monkeypatch):
     posted, errors = publisher.publish_tweets("clip.mp4", "hello", dests)
 
     assert posted == ["a", "b", "c"] and errors == []
-    assert calls == ["en", "ru"]  # two languages -> exactly two API calls
-    assert posted_captions["a"] == posted_captions["b"] == "[en] hello"
-
-
-def test_empty_lang_skips_translation(monkeypatch):
-    monkeypatch.setattr(translator, "translate",
-                        lambda *a: pytest.fail("must not translate raw destinations"))
-    monkeypatch.setattr(publisher.poster, "post_media",
-                        lambda p, c, a: {"account": a, "tweet_id": "1", "status": "success"})
-    posted, errors = publisher.publish_tweets("pic.jpg", "hi", [_dest("a", "")])
-    assert posted == ["a"] and errors == []
+    # a destination's lang is ignored: the same text everywhere
+    assert posted_captions == {"a": "hello", "b": "hello", "c": "hello"}
 
 
 def test_one_account_failing_does_not_abort_the_rest(monkeypatch):
-    monkeypatch.setattr(translator, "translate", lambda text, lang, src: text)
 
     def fake_post(path, caption, account):
         if account == "bad":
@@ -110,7 +94,6 @@ def test_one_account_failing_does_not_abort_the_rest(monkeypatch):
 
 
 def test_poster_exception_becomes_an_error_row(monkeypatch):
-    monkeypatch.setattr(translator, "translate", lambda text, lang, src: text)
 
     def boom(path, caption, account):
         raise EnvironmentError("Missing Twitter credential in environment: TWITTER_A_CONSUMER_KEY")

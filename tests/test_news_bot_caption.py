@@ -376,7 +376,8 @@ def test_the_publish_reuses_the_render_time_search(calls):
     """One expansion per post: the hand-posted captions at render time and
     the IG publish afterwards share the cached one."""
     chat, state = _Chat(), {"text": "Man walks past a bear", "footage": FOOTAGE}
-    asyncio.run(news_bot._send_captions(chat, state, [_render("eur24news")]))
+    asyncio.run(news_bot._send_captions(
+        chat, state, [_render("eur24news", ig="eur24news")]))
     _run("Man walks past a bear", [_pair("wswire")], FOOTAGE,
          cache=state["caption_cache"])
     assert len(calls["expand"]) == 1
@@ -403,13 +404,70 @@ def test_a_cached_expansion_is_reused_with_the_same_sources(calls):
 
 def test_every_preview_gets_its_brand_and_caption(calls):
     chat, state = _Chat(), {"text": "Man walks past a bear", "footage": FOOTAGE}
-    renders = [_render("wswire", ig="wswire"), _render("mirnews", group="GMN")]
+    renders = [_render("wswire", ig="wswire"), _render("eur24news", ig="eur24news")]
     asyncio.run(news_bot._send_captions(chat, state, renders))
     assert chat.sent == []   # no hand-posted brand, so no extra message
     assert [mid for mid, _ in chat.edited] == [77, 77]
-    for (_, cap), name in zip(chat.edited, ("wswire", "mirnews")):
+    for (_, cap), name in zip(chat.edited, ("wswire", "eur24news")):
         assert cap.startswith(f"{name}\n\n") and "<pre>" not in cap
         assert f"#{name}" in cap
+
+
+# --------------------------------------------------------------------------- #
+# who gets the AI work: not GMN, not an account without IG/FB/YT, not a card  #
+# (owner, 2026-12-27) — they get the spell-fix and nothing else               #
+# --------------------------------------------------------------------------- #
+
+
+def test_gmn_and_platformless_accounts_get_no_caption(calls):
+    state = {"text": "Man walks past a bear", "footage": FOOTAGE}
+    renders = [_render("mirnews", group="GMN", ig="mirnews"),   # GMN, even with IG
+               _render("europamonitor")]                         # no IG/FB/YT
+    assert asyncio.run(news_bot._write_captions(state, renders)) == {}
+    assert calls["expand"] == [] and calls["rephrase"] == []
+
+
+def test_a_mixed_post_writes_captions_only_for_the_ai_accounts(calls):
+    state = {"text": "Man walks past a bear", "footage": FOOTAGE}
+    renders = [_render("wswire", ig="wswire"), _render("mirnews", group="GMN")]
+    texts = asyncio.run(news_bot._write_captions(state, renders))
+    assert set(texts) == {"wswire"}
+    assert len(calls["expand"]) == 1
+
+
+def test_a_photo_card_gets_no_caption(calls):
+    r = _render("wswire", ig="wswire")
+    r["kind"] = "photo"
+    pair = {"platform": "ig", "label": "wswire → IG", "render": r}
+    assert _run("Man walks past a bear", [pair], FOOTAGE) == {}
+    assert calls["expand"] == []
+
+
+def _plan_state(*brands, **extra):
+    return dict({"brands": list(brands), "sel_brands": set(range(len(brands))),
+                 "gate_kind": "video", "card": False, "mode": "plan"}, **extra)
+
+
+def test_post_wants_ai_only_for_a_video_with_an_ai_account():
+    jnn = {"name": "wswire", "group": "JNN 1", "ig": "wswire", "fb": "", "yt": ""}
+    fb_only = {"name": "x", "group": "JNN", "ig": "", "fb": "123", "yt": ""}
+    gmn = {"name": "mirnews", "group": "GMN", "ig": "mirnews", "fb": "", "yt": ""}
+    tg_only = {"name": "europamonitor", "group": "JNN", "ig": "", "fb": "", "yt": ""}
+    assert news_bot._post_wants_ai(_plan_state(jnn))
+    assert news_bot._post_wants_ai(_plan_state(fb_only))
+    assert news_bot._post_wants_ai(_plan_state(gmn, jnn))          # mixed: yes
+    assert not news_bot._post_wants_ai(_plan_state(gmn, tg_only))
+    assert not news_bot._post_wants_ai(_plan_state(jnn, sel_brands=set()))
+    assert not news_bot._post_wants_ai(_plan_state(jnn, card=True,
+                                                    gate_kind="photo"))
+    assert not news_bot._post_wants_ai({"text": "as-is post"})     # no brands
+
+
+def test_lite_never_wants_ai(monkeypatch):
+    monkeypatch.setattr(config, "LITE", True)
+    jnn = {"name": "wswire", "group": "JNN 1", "ig": "wswire", "fb": "", "yt": ""}
+    assert not news_bot._wants_ai(jnn)
+    assert not news_bot._post_wants_ai(_plan_state(jnn))
 
 
 def test_the_publish_ships_the_captions_the_previews_show(calls):

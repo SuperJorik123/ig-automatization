@@ -45,7 +45,7 @@ from the most relevant remaining candidates when the band is thin; tags with
 no posts or under ~500 never. Apify down → the top four, unmeasured. The
 account's own tag (`brand_tag`) always opens the line on top of those.
 
-Two contracts, both from modules/telegram/translator.py, because they are what
+Two contracts (first set by the old translator, removed 2026-12-27), because they are what
 make a model safe to put in a publishing path:
 
   NEVER RAISES — a missing key, a dead gateway, an unknown model id, an empty

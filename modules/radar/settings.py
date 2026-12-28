@@ -1,10 +1,13 @@
-"""Radar settings — read from its OWN env file, never the bots' `.env`.
+"""Radar settings — its OWN env file, with `.env.shared` underneath.
 
 The radar is a separate process with its own bot token, group and Telegram
 listening account. It deliberately does not import `shared.config`: that module
 loads every brand's credentials into the environment, and the radar has no
 business holding a single posting token. `ENV_FILE` (default `.env.radar`)
-names the file; see `deploy/radar.env.example`.
+names its file (see `deploy/radar.env.example`); `.env.shared`
+(`SHARED_ENV_FILE`) is loaded under it for the keys every process shares —
+the OpenRouter key — and holds no posting token by construction: a side-only
+key in it refuses startup (shared/sides.py), as it does for the bots.
 """
 import os
 
@@ -15,6 +18,19 @@ ENV_FILE = os.environ.get("ENV_FILE", "").strip() or ".env.radar"
 if not os.path.isabs(ENV_FILE):
     ENV_FILE = os.path.join(ROOT_DIR, ENV_FILE)
 load_dotenv(ENV_FILE)
+
+SHARED_ENV_FILE = (os.environ.get("SHARED_ENV_FILE", "").strip()
+                   or ".env.shared")
+if not os.path.isabs(SHARED_ENV_FILE):
+    SHARED_ENV_FILE = os.path.join(ROOT_DIR, SHARED_ENV_FILE)
+if os.path.isfile(SHARED_ENV_FILE) and SHARED_ENV_FILE != ENV_FILE:
+    from dotenv import dotenv_values
+    from shared import sides as _sides
+    _bad = _sides.shared_violations(dotenv_values(SHARED_ENV_FILE))
+    if _bad:
+        raise SystemExit(f"{SHARED_ENV_FILE} holds one side's settings — move "
+                         f"them out: {', '.join(_bad)}")
+    load_dotenv(SHARED_ENV_FILE)
 
 
 def _str(name: str, default: str = "") -> str:

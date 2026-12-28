@@ -2,7 +2,7 @@
 modules/newsroom/rewrite.py — a WordPress article into a Telegram post.
 
 One OpenRouter call per article, built on the same client and the same
-never-raises contract as modules/telegram/translator.py: a model hiccup must
+never-raises contract as modules/instagram/caption.py: a model hiccup must
 degrade the post, not lose it. When the key is missing or the call fails, the
 fallback is the article's own title and opening paragraph — thin, but true,
 which is the property that matters for a client's news channel.

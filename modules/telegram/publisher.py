@@ -1,6 +1,7 @@
 """
-modules/telegram/publisher.py — translate a post per destination language and
-fan it out to every configured news channel via the bot.
+modules/telegram/publisher.py — fan a post out to every configured news
+channel via the bot. The text goes out as written: there is no translation
+(removed 2026-12-27 — every account posts in English).
 
 Called by news_bot.py when the operator confirms the channel picker.
 
@@ -17,7 +18,6 @@ import logging
 from telegram import InputMediaPhoto, InputMediaVideo
 
 from shared import config
-from modules.telegram import translator
 from modules.youtube import shorts_format
 
 log = logging.getLogger(__name__)
@@ -91,10 +91,9 @@ async def _send(bot, chat_id, caption: str, media: list):
 
 async def publish(bot, text: str, media: list, dests: list | None = None):
     """Send `text` (+ optional media) to each destination channel (default: all
-    of TG_DESTINATIONS), translating the caption into each destination's
-    language first. Translations are cached per language so N same-language
-    channels cost one API call. A failure on one channel is logged and skipped
-    — it does not abort the rest.
+    of TG_DESTINATIONS), the same text everywhere (a destination's `lang` is
+    ignored). A failure on one channel is logged and skipped — it does not
+    abort the rest.
 
     Returns (posted, errors, links): posted is the list of chat_ids that
     succeeded, errors is a list of (chat_id, message), links is a list of
@@ -102,17 +101,12 @@ async def publish(bot, text: str, media: list, dests: list | None = None):
     with a username, or private channels via t.me/c/…)."""
     if dests is None:
         dests = config.TG_DESTINATIONS
-    cache: dict[str, str] = {}
+    caption = _fit(text, bool(media))
     posted, errors, links = [], [], []
     for dest in dests:
-        chat_id, lang = dest["chat_id"], dest["lang"]
-        if lang not in cache:
-            translated = translator.translate(text, lang, config.SOURCE_LANG) if lang else text
-            # Trim after translating — the same story is longer in some
-            # languages, and only the final string has to fit.
-            cache[lang] = _fit(translated, bool(media))
+        chat_id = dest["chat_id"]
         try:
-            sent = await _send(bot, chat_id, cache[lang], media)
+            sent = await _send(bot, chat_id, caption, media)
             posted.append(chat_id)
             link = getattr(sent, "link", None)
             if link:

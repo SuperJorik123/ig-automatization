@@ -1,12 +1,11 @@
 """
-modules/twitter/publisher.py — translate a caption per Twitter account language
-and post one media file to every selected account.
+modules/twitter/publisher.py — post one media file to every selected
+Twitter account, the caption as written (no translation since 2026-12-27).
 
 The Twitter twin of modules/youtube/publisher.py, shaped the same way:
 destinations are {"chat_id": <account>, "lang": <lang>} dicts (TW_DESTINATIONS
 parsed by shared.config — "chat_id" holds the account name keying the
-TWITTER_<ACCOUNT>_* env vars). Translation reuses modules/telegram/translator
-with the same per-language cache, so N same-language accounts cost one call.
+TWITTER_<ACCOUNT>_* env vars; "lang" is ignored).
 
 The only Twitter-specific text rule lives here: the 280-char ceiling.
 `trim_tweet` counts every URL as 23 chars (X wraps all links in t.co
@@ -30,7 +29,6 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from shared import config  # noqa: E402
-from modules.telegram import translator  # noqa: E402
 from modules.twitter import poster  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -72,8 +70,7 @@ def trim_tweet(text: str, limit: int = TWEET_MAX) -> str:
 
 def publish_tweets(media_path: str, caption: str, dests: list | None = None):
     """Post `media_path` (photo or video) to each Twitter destination (default:
-    all of TW_DESTINATIONS), translating the caption into each account's
-    language first. A failure on one account is logged and skipped — it does
+    all of TW_DESTINATIONS), the same caption on each. A failure on one account is logged and skipped — it does
     not abort the rest.
 
     Returns (posted, errors): posted is the list of account names that
@@ -81,15 +78,10 @@ def publish_tweets(media_path: str, caption: str, dests: list | None = None):
     if dests is None:
         dests = config.TW_DESTINATIONS
 
-    cache: dict[str, str] = {}
+    text = trim_tweet(caption)
     posted, errors = [], []
     for dest in dests:
-        account, lang = dest["chat_id"], dest["lang"]
-        if lang not in cache:
-            cache[lang] = (
-                translator.translate(caption, lang, config.SOURCE_LANG) if lang else caption
-            )
-        text = trim_tweet(cache[lang])
+        account = dest["chat_id"]
         try:
             result = poster.post_media(media_path, text, account)
         except Exception as exc:  # missing creds, unreadable file, bad ext ...

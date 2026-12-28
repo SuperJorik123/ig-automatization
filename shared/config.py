@@ -54,23 +54,24 @@ if not os.path.isabs(ENV_FILE):
     ENV_FILE = os.path.join(ROOT_DIR, ENV_FILE)
 load_dotenv(ENV_FILE)
 
-# Two sides (Right Wing / Left Wing, see shared/sides.py): each full news bot
-# reads its side file above (ENV_FILE=.env.right / .env.left) and then
-# .env.shared UNDERNEATH it — the keys both sides use. load_dotenv never
-# overrides, so the side file wins on a key both set. A side-only key (brand
-# lines, destinations, bot token, chat id, data dir…) in .env.shared would hand
-# it to both bots, so it refuses startup here. No .env.shared = nothing changes.
+# ONE SHARED FILE FOR WHAT IS SHARED (2026-12-27, owner): every process reads
+# its own file above (ENV_FILE = .env.right / .env.left / .env.lite) and then
+# .env.shared UNDERNEATH it — OpenRouter, SMTP, the MTProto id/hash, render
+# settings: one place to change a shared key. The radar does the same in
+# modules/radar/settings.py. load_dotenv never overrides, so the process's own
+# file wins on a key both set — which also means a stale copy of a shared key
+# left in it shadows the shared one. A side-only key (brand lines,
+# destinations, bot token, chat id, data dir…) in .env.shared would hand it to
+# every bot, so it refuses startup here. No .env.shared = nothing changes.
 SHARED_ENV_FILE = (os.environ.get("SHARED_ENV_FILE", "").strip()
                    or ".env.shared")
 if not os.path.isabs(SHARED_ENV_FILE):
     SHARED_ENV_FILE = os.path.join(ROOT_DIR, SHARED_ENV_FILE)
 from dotenv import dotenv_values  # noqa: E402
 from shared import sides as _sides  # noqa: E402
-# The lite render bot never reads it: it is handed to someone who only renders,
-# and keeps loading .env.lite alone, exactly as before.
-_LITE_ENV = os.environ.get("BOT_MODE", "").strip().lower() == "lite"
-if (os.path.isfile(SHARED_ENV_FILE) and SHARED_ENV_FILE != ENV_FILE
-        and not _LITE_ENV):
+# The lite render bot reads it too: it can hold no destination or account
+# (the check below), and the lite bot still refuses to start if it sees one.
+if os.path.isfile(SHARED_ENV_FILE) and SHARED_ENV_FILE != ENV_FILE:
     _bad = _sides.shared_violations(dotenv_values(SHARED_ENV_FILE))
     if _bad:
         raise SystemExit(f"{SHARED_ENV_FILE} holds one side's settings — move "
@@ -188,19 +189,16 @@ TG_BIG_FILES = os.environ.get("TG_BIG_FILES", "1").strip().lower() not in (
 # You must already be a member of each private one.
 TG_SOURCES = [s.strip() for s in os.environ.get("TG_SOURCES", "").split(",") if s.strip()]
 
-# Language the source posts are written in (ISO code or name). When a
-# destination's language matches this, translation is skipped. Blank = never skip.
-SOURCE_LANG = os.environ.get("SOURCE_LANG", "").strip()
-
-# Translation + scoring via OpenRouter (openrouter.ai — OpenAI-compatible
-# gateway). Model ids must exist on OpenRouter — gpt-4o-mini is cheap and
-# handles both jobs well. SCORER_MODEL falls back to TRANSLATE_MODEL.
-# google/gemini-2.5-flash (the old default) was withdrawn from OpenRouter
-# on 2026-12-03 (404 "no provider serves this model") — 3.5-flash-lite is the
-# same price and takes the same video+audio input.
+# Scoring via OpenRouter (openrouter.ai — OpenAI-compatible gateway). Model
+# ids must exist on OpenRouter. google/gemini-2.5-flash (the old default) was
+# withdrawn from OpenRouter on 2026-12-03 (404 "no provider serves this
+# model") — 3.5-flash-lite is the same price. There is no translation any more
+# (removed 2026-12-27, every account posts in English): a leftover
+# SOURCE_LANG / TRANSLATE_MODEL line in a .env is ignored, and so is a
+# destination's `:lang`.
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-TRANSLATE_MODEL = os.environ.get("TRANSLATE_MODEL", "google/gemini-3.5-flash-lite").strip()
-SCORER_MODEL = os.environ.get("SCORER_MODEL", "").strip() or TRANSLATE_MODEL
+_CHEAP_MODEL = "google/gemini-3.5-flash-lite"
+SCORER_MODEL = os.environ.get("SCORER_MODEL", "").strip() or _CHEAP_MODEL
 
 # Instagram caption expansion (modules/instagram/caption.py): the headline goes
 # out on Telegram, YouTube and X as it is, but IG gets it expanded into the
@@ -257,8 +255,7 @@ IG_CAPTION_VARIANT_MODEL = (os.environ.get("IG_CAPTION_VARIANT_MODEL", "").strip
 #
 # The model must be natively multimodal WITH AUDIO: half of what a caption
 # needs ("people nearby began shouting") is on the audio track, not on screen.
-# gemini-3.5-flash-lite takes video and audio in one part and is already the
-# translator's default here.
+# gemini-3.5-flash-lite takes video and audio in one part.
 #
 # NO ":online" HERE, deliberately. This call's whole purpose is to look at the
 # media and nothing else; a search on the operator's headline at this point
@@ -688,9 +685,8 @@ def _parse_emoji_services(raw: str) -> list:
 # subset by name via their emoji_pool; an empty catalogue means no reactions.
 NR_EMOJI_SERVICES = _parse_emoji_services(os.environ.get("NR_EMOJI_SERVICES", ""))
 
-# Model that rewrites an article into a Telegram post. Falls back to the
-# translator's model, which is already tuned for faithful news prose.
-NR_REWRITE_MODEL = os.environ.get("NR_REWRITE_MODEL", "").strip() or TRANSLATE_MODEL
+# Model that rewrites an article into a Telegram post.
+NR_REWRITE_MODEL = os.environ.get("NR_REWRITE_MODEL", "").strip() or _CHEAP_MODEL
 
 # Where the per-site JSON configs live. sites/example.json is the documented
 # template and is never loaded as a real site.

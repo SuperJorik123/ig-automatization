@@ -51,8 +51,7 @@ in 2026-08 (see YT_UPLOADS_ENABLED in shared/config.py). A data URL it is, and
 `_analysis_copy` is what keeps the request body sane: a 40 MB render becomes a
 2-4 MB analysis copy at 480p with 64 kbps mono audio.
 
-NEVER RAISES, the contract this shares with modules/telegram/translator.py and
-modules/instagram/caption.py. A missing key, a missing ffmpeg, a dead gateway,
+NEVER RAISES, the contract this shares with modules/instagram/caption.py. A missing key, a missing ffmpeg, a dead gateway,
 prose where JSON was asked for, an oversized clip — every one of them returns
 {} and logs. An empty dict is what the caption pipeline already handles as "no
 footage", and that path is exactly what shipped before this module existed.

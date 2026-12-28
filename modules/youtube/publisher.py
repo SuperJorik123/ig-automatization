@@ -1,16 +1,13 @@
 """
-modules/youtube/publisher.py — translate a caption per YouTube channel language
-and upload one video to every selected channel as a Short.
+modules/youtube/publisher.py — upload one video to every selected channel as
+a Short, the caption as written (no translation since 2026-12-27).
 
 The YouTube twin of modules/telegram/publisher.py, and shaped the same way:
 destinations are {"chat_id": <account>, "lang": <lang>} dicts (YT_DESTINATIONS
 parsed by shared.config — "chat_id" holds the account name, i.e. the folder
-under credentials/youtube/). Translation reuses modules/telegram/translator so
-both platforms share one OpenRouter path, with the same per-language cache so
-N same-language channels cost one API call.
+under credentials/youtube/; "lang" is ignored).
 
-Title/description split follows the news-bot convention: the TRANSLATED
-caption's first non-empty line becomes the title (YouTube caps it at 100
+Title/description split follows the news-bot convention: the caption's first non-empty line becomes the title (YouTube caps it at 100
 chars), the full caption becomes the description.
 
 Uploads are blocking network calls — async callers (the news bot) must run
@@ -27,7 +24,6 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 from shared import config  # noqa: E402
-from modules.telegram import translator  # noqa: E402
 from modules.youtube import shorts_format, uploader  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -45,8 +41,7 @@ def split_caption(text: str) -> tuple[str, str]:
 
 def publish_shorts(video_path: str, caption: str, dests: list | None = None):
     """Upload `video_path` to each YouTube destination (default: all of
-    YT_DESTINATIONS), translating the caption into each channel's language
-    first. A failure on one channel is logged and skipped — it does not abort
+    YT_DESTINATIONS), the same caption on each. A failure on one channel is logged and skipped — it does not abort
     the rest.
 
     Returns (posted, errors): posted is the list of account names that
@@ -71,16 +66,11 @@ def publish_shorts(video_path: str, caption: str, dests: list | None = None):
         log.error("Shorts conversion failed for %s: %s", video_path, exc)
         return [], [(d["chat_id"], f"can't make a Short: {exc}") for d in dests]
 
-    cache: dict[str, str] = {}
+    title, description = split_caption(caption)
     posted, errors = [], []
     try:
         for dest in dests:
-            account, lang = dest["chat_id"], dest["lang"]
-            if lang not in cache:
-                cache[lang] = (
-                    translator.translate(caption, lang, config.SOURCE_LANG) if lang else caption
-                )
-            title, description = split_caption(cache[lang])
+            account = dest["chat_id"]
             try:
                 result = uploader.upload_short(
                     upload_path, title=title, description=description, account_name=account

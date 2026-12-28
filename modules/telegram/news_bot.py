@@ -5,8 +5,8 @@ Post a photo/video/album with a caption (or a plain text message) into the
 control group (TELEGRAM_CHAT_ID). The bot replies with a channel picker
 listing every TG_DESTINATIONS channel — and, when the post contains a video,
 every YT_DESTINATIONS YouTube channel too. Toggle the ones you want (All /
-None shortcuts included) and hit "Post to selected" — the caption is
-translated into each destination's language and the post fans out: Telegram
+None shortcuts included) and hit "Post to selected" — the caption goes out
+as written (no translation since 2026-12-27) and the post fans out: Telegram
 channels get the message/media, YouTube channels get the video uploaded as a
 Short (caption first line → title, full caption → description).
 
@@ -18,7 +18,7 @@ can check before posting. The file is local, so nothing has to be fetched.
 
 Brand-it: a single-video post (uploaded or URL) with BRANDS configured first
 asks "Post as-is / Brand it". Brand-it renders one variant per selected brand
-— brands/<group>/<name>/logo.png top-right, the caption as a translated lower-third
+— brands/<group>/<name>/logo.png top-right, the caption as a lower-third
 headline (shared/branding.py) — sends each back here, then offers a publish
 picker of PLATFORMS (TG/YT/X/IG, all off; YouTube hidden over 3 minutes),
 each fanning out to every rendered brand configured for it.
@@ -95,7 +95,7 @@ from modules.telegram import (  # noqa: E402
 )
 from modules.youtube import publisher as yt_publisher  # noqa: E402
 from modules.twitter import publisher as tw_publisher  # noqa: E402
-from modules.telegram import branded, bundle, groups, headlines, schedule, spellfix, translator  # noqa: E402
+from modules.telegram import branded, bundle, groups, headlines, schedule, spellfix  # noqa: E402
 from modules.telegram import report as reach_report  # noqa: E402
 from modules.telegram import followers as follower_report  # noqa: E402
 from modules.telegram import who  # noqa: E402
@@ -402,12 +402,11 @@ def _init_plan(state: dict, kind: str) -> None:
     state.update(mode="plan", gate_kind=kind, card=kind == "photo",
                  brands=brands, sel_brands=plan["sel_brands"],
                  layout=plan["layout"], plan_platforms=plan["platforms"],
-                 custom_brands=False, editing=False,
-                 # The analysis starts the moment the card is up; until it
-                 # lands the card says so. Photos are never analysed — see
-                 # _start_watching.
-                 watching=(config.IG_VISION_ENABLED and kind != "photo"
-                           and not config.LITE))
+                 custom_brands=False, editing=False)
+    # The analysis starts the moment the card is up; until it lands the card
+    # says so. Only for a post with an account that gets the AI work — see
+    # _post_wants_ai.
+    state["watching"] = config.IG_VISION_ENABLED and _post_wants_ai(state)
     state["video_key"] = _video_key(state)
 
 
@@ -718,20 +717,14 @@ def _keyboard(state: dict) -> InlineKeyboardMarkup:
         for i, dest in enumerate(tg_dests):
             mark = "☑" if i in state["sel_tg"] else "☐"
             label = f"{mark} {dest['chat_id']}"
-            if dest["lang"]:
-                label += f" · {dest['lang']}"
             rows.append([InlineKeyboardButton(label, callback_data=f"t:{i}")])
         for i, dest in enumerate(yt_dests):
             mark = "☑" if i in state["sel_yt"] else "☐"
             label = f"{mark} ▶️ YT {dest['chat_id']}"
-            if dest["lang"]:
-                label += f" · {dest['lang']}"
             rows.append([InlineKeyboardButton(label, callback_data=f"y:{i}")])
         for i, dest in enumerate(tw_dests):
             mark = "☑" if i in state["sel_tw"] else "☐"
             label = f"{mark} 𝕏 {dest['chat_id']}"
-            if dest["lang"]:
-                label += f" · {dest['lang']}"
             rows.append([InlineKeyboardButton(label, callback_data=f"x:{i}")])
         if gs:
             rows.append([InlineKeyboardButton("⬅ Groups", callback_data="groups")])
@@ -1095,7 +1088,7 @@ async def _fetch_video(bot, video: dict, dest_stem: str) -> str:
 
 async def _post_to_youtube(bot, text: str, media: list, dests: list):
     """Upload the post's video as a Short to each selected YouTube channel
-    (translated per channel). URL posts already have the file on disk; a
+    URL posts already have the file on disk; a
     Telegram-uploaded video is fetched first — see _fetch_video.
     Returns the same (posted, errors) shape as the Telegram publisher."""
     video = next((m for m in media if m["type"] == "video"), None)
@@ -1126,7 +1119,7 @@ async def _post_to_youtube(bot, text: str, media: list, dests: list):
 
 async def _post_to_twitter(bot, text: str, media: list, dests: list):
     """Tweet the post's single media item from each selected Twitter account
-    (translated + 280-trimmed per account by the publisher). URL posts already
+    (280-trimmed by the publisher). URL posts already
     have the file on disk; a Telegram-uploaded video goes through _fetch_video
     (MTProto past 20 MB); a Telegram photo is always within the Bot API limit.
     Returns the same (posted, errors) shape as the other publishers."""
@@ -1378,15 +1371,55 @@ async def _watch_media(bot, state: dict, message) -> None:
         pass
 
 
+def _wants_ai(brand: dict) -> bool:
+    """Does this account get the AI work — the footage analysis, the five
+    headline options and a written Instagram caption?
+
+    Only an account that publishes a caption (Instagram, Facebook or YouTube
+    configured) and is not GMN (owner, 2026-12-27). Every other account —
+    GMN, a Telegram/X-only one, anything in the lite bot — gets the
+    headline's spell-fix and nothing else: its post is the headline as typed."""
+    return (not config.LITE and brand.get("group") != "GMN"
+            and bool(brand.get("ig") or brand.get("fb") or brand.get("yt")))
+
+
+def _post_wants_ai(state: dict) -> bool:
+    """Is there anyone on this post the per-post AI work (vision, headline
+    options) is for? A video whose ticked accounts — a bundle's: its active
+    accounts — include one `_wants_ai`. Never a photo card, never the lite bot."""
+    if config.LITE or state.get("card") or state.get("gate_kind") == "photo":
+        return False
+    if state.get("mode") == "bundle":
+        brands = _bundle_accounts()
+    else:
+        all_brands = state.get("brands") or []
+        brands = [all_brands[i] for i in state.get("sel_brands") or ()
+                  if i < len(all_brands)]
+    return any(_wants_ai(b) for b in brands)
+
+
+def _follow_brands(bot, state: dict, message) -> None:
+    """The card's brands changed. If the post now has an account that gets
+    the AI work and it hasn't started, start it (once). Taking those accounts
+    off again doesn't stop what is running — it is paid for already."""
+    if not _post_wants_ai(state):
+        return
+    if state.get("vision_task") is None and config.IG_VISION_ENABLED:
+        state["watching"] = True
+        _start_watching(bot, state, message)
+    if (state.get("headline_task") is None and state.get("headline_opts") is None
+            and not state.get("headline_failed")
+            and (state.get("info") or _source_text(state))):
+        _start_headlines(state, message)
+
+
 def _start_watching(bot, state: dict, message) -> None:
     """Kick off _watch_media once per post, tracked so the render can wait.
 
-    Video only. A photo post's caption is written from the headline and the
-    operator's `info:` alone — the search runs on those, exactly as it did
-    before shared/vision existed — so the photos never go to the model."""
+    Only for a post `_post_wants_ai` — a video with an account that gets the
+    AI work; photo cards never go to the model."""
     if (state.get("vision_task") is not None or not config.IG_VISION_ENABLED
-            or config.LITE
-            or state.get("gate_kind") == "photo" or state.get("card")):
+            or not _post_wants_ai(state)):
         return
     state["vision_task"] = asyncio.create_task(
         _watch_media(bot, state, message))
@@ -1401,7 +1434,8 @@ def _start_headlines(state: dict, message) -> None:
         task.cancel()
     state.update(headline_opts=None, headline_pick=None, headline_failed=False)
     state["headline_task"] = (asyncio.create_task(_write_headlines(state, message))
-                              if state.get("info") or _source_text(state)
+                              if (state.get("info") or _source_text(state))
+                              and _post_wants_ai(state)
                               else None)
 
 
@@ -1468,7 +1502,7 @@ async def _await_footage(state: dict) -> dict:
 async def _spellfix_headline(state: dict, chat) -> None:
     """Fix typos in the headline right before it is burned in
     (modules/telegram/spellfix.py). Rewrites state["text"], so the
-    translations, the banner and the IG caption all get the fixed one, and
+    banner and the IG caption both get the fixed one, and
     tells the group when it changed a word. Checked once per headline: a
     re-render of the same text costs nothing."""
     text = state.get("text") or ""
@@ -1605,6 +1639,7 @@ async def _on_plan_callback(q, context, state: dict, verb: str) -> None:
     if verb.startswith("t:"):
         await q.answer()
         state["sel_brands"] ^= {int(verb.split(":", 1)[1])}
+        _follow_brands(context.bot, state, q.message)
         await redraw()
         return
 
@@ -1614,6 +1649,7 @@ async def _on_plan_callback(q, context, state: dict, verb: str) -> None:
         if i < len(groups.brand_groups(state["brands"])):
             state["sel_brands"] = branded.toggle_brand_group(
                 state["brands"], state["sel_brands"], i)
+            _follow_brands(context.bot, state, q.message)
         await redraw()
         return
 
@@ -1853,8 +1889,8 @@ class _HeadlineTooLong(_RenderSetupError):
 
 
 def _check_headline_rows(jobs: list) -> None:
-    """Raise _HeadlineTooLong when any job's headline (already translated for
-    its brand) wraps onto more than HEADLINE_MAX_ROWS rows. A brand whose
+    """Raise _HeadlineTooLong when any job's headline wraps onto more than
+    HEADLINE_MAX_ROWS rows. A brand whose
     style can't be read is skipped here — the render reports it properly."""
     over = []
     for j in jobs:
@@ -1870,8 +1906,8 @@ def _check_headline_rows(jobs: list) -> None:
 
 async def _render_video(bot, chat, state: dict, brands: list, tag: str,
                         label: str = "") -> tuple[list, list, list, float]:
-    """Render `state`'s video once per brand in `brands` (headline translated
-    per brand language), send each back into `chat` as a preview. Returns
+    """Render `state`'s video once per brand in `brands` (the headline as
+    typed), send each back into `chat` as a preview. Returns
     (renders, failures, warnings, duration). All brands render in ONE ffmpeg
     pass (batched — see branding.RENDER_BATCH); if that fails it falls back to
     one render per brand, so a single bad brand is reported and skipped, never
@@ -1900,38 +1936,29 @@ async def _render_video(bot, chat, state: dict, brands: list, tag: str,
 
         media_dir = os.path.join(config.TG_DATA_DIR, "media")
         renders, failures, warnings = [], [], []
-        cache: dict[str, str] = {}
 
-        # Translate first: a brand whose headline can't be produced is reported
-        # and dropped here, before it can sink the combined render below.
-        jobs = []
-        for b in brands:
-            try:
-                lang = b["lang"]
-                if lang not in cache:
-                    cache[lang] = (await asyncio.to_thread(
-                        translator.translate, state["text"], lang,
-                        config.SOURCE_LANG) if lang else state["text"])
-                out = os.path.join(media_dir, f"brand_{tag}_{b['name']}.mp4")
-                jobs.append({"brand": b, "headline": cache[lang],
-                             "logo_path": b["logo"], "out_path": out})
-            except Exception as exc:
-                log.error("brand render failed for %s: %s", b["name"], exc)
-                failures.append((b["name"], str(exc)[:200]))
+        # Every brand carries the headline as typed (and spell-fixed) — no
+        # translation since 2026-12-27, every account posts in English.
+        jobs = [{"brand": b, "headline": state["text"], "logo_path": b["logo"],
+                 "out_path": os.path.join(media_dir,
+                                          f"brand_{tag}_{b['name']}.mp4")}
+                for b in brands]
 
         # The banner holds at most HEADLINE_MAX_ROWS rows: a longer headline
-        # (in any brand's language and font) stops here, before any ffmpeg.
+        # (in any brand's font) stops here, before any ffmpeg.
         _check_headline_rows(jobs)
 
         # The Instagram captions need only the headline, the info, the source
         # post and the brands — not the video — so they are written WHILE
         # ffmpeg renders, and each preview goes out with its caption on it.
-        # The publish waits on the same task (`caption_task`).
+        # The publish waits on the same task (`caption_task`). Only the
+        # accounts that get the AI work have a caption written (_wants_ai).
         cap_task = None
-        if jobs and not config.LITE:
+        cap_jobs = [j for j in jobs if _wants_ai(j["brand"])]
+        if cap_jobs:
             cap_task = asyncio.create_task(_write_captions(
                 state, [{"brand": j["brand"], "headline": j["headline"]}
-                        for j in jobs]))
+                        for j in cap_jobs]))
             state["caption_task"] = cap_task
 
         # One ffmpeg pass for every brand. All-or-nothing by design, so a failure
@@ -1962,7 +1989,7 @@ async def _render_video(bot, chat, state: dict, brands: list, tag: str,
                         path = await asyncio.to_thread(
                             branding.render_branded, src, j["headline"],
                             j["logo_path"], j["out_path"])
-                    except Exception as exc2:  # translator, ffmpeg — render failed
+                    except Exception as exc2:  # ffmpeg — render failed
                         log.error("brand render failed for %s: %s",
                                   j["brand"]["name"], exc2)
                         failures.append((j["brand"]["name"], str(exc2)[:200]))
@@ -2281,9 +2308,11 @@ async def _ensure_local_photos(bot, state: dict) -> list[str]:
 async def _do_render_card(q, context, state: dict) -> None:
     """Photo twin of _do_render: first photo = hero, the next two are the
     other photos the chosen design uses (circular insets, split panels, or
-    nothing at all), headline translated per brand, one card per selected
-    brand via shared/photo_card.py. Each card is sent back as a photo, then
-    the publish picker opens (TG + X + IG — YouTube can't take a photo)."""
+    nothing at all), the headline as typed, one card per selected brand via
+    shared/photo_card.py. Each card is sent back as a photo, then the publish
+    picker opens (TG + X + IG — YouTube can't take a photo). A card gets no
+    AI work beyond the spell-fix: no written caption, every platform carries
+    the headline (owner, 2026-12-27)."""
     brands = [state["brands"][i] for i in sorted(state["sel_brands"])]
     await q.edit_message_text(
         "⏳ composing " + ", ".join(b["name"] for b in brands) + " …")
@@ -2305,25 +2334,20 @@ async def _do_render_card(q, context, state: dict) -> None:
 
     media_dir = os.path.join(config.TG_DATA_DIR, "media")
     renders, failures, warnings = [], [], []
-    cache: dict[str, str] = {}
+    headline = state["text"]
     for b in brands:
         try:
-            lang = b["lang"]
-            if lang not in cache:
-                cache[lang] = (await asyncio.to_thread(
-                    translator.translate, state["text"], lang,
-                    config.SOURCE_LANG) if lang else state["text"])
             out = os.path.join(
                 media_dir, f"card_{q.message.message_id}_{b['name']}.jpg")
             async with _render_slot(q.message.chat):
-                await asyncio.to_thread(photo_card.render_card, hero, cache[lang],
+                await asyncio.to_thread(photo_card.render_card, hero, headline,
                                         b["logo"], out, insets, layout=layout)
         except Exception as exc:
             log.error("card render failed for %s: %s", b["name"], exc)
             failures.append((b["name"], str(exc)[:200]))
             continue
         state["files"].append(out)
-        renders.append({"brand": b, "path": out, "headline": cache[lang],
+        renders.append({"brand": b, "path": out, "headline": headline,
                         "kind": "photo"})
 
     for r in renders:
@@ -2343,7 +2367,6 @@ async def _do_render_card(q, context, state: dict) -> None:
             "❌ all cards failed:\n"
             + "\n".join(f"{n}: {e}" for n, e in failures))
         return
-    _start_captions(q.message.chat, state, renders)
 
     state["mode"] = "publish"
     state["renders"] = renders
@@ -2472,7 +2495,11 @@ async def _write_captions(state: dict, renders: list) -> dict:
     headline + tag where the caption couldn't be written — exactly what would
     be published. The captions are kept in `state["captions"]` with the key
     they were written from, so the publish ships these and nothing else
-    (`_fresh_captions`). Never raises, except a cancel."""
+    (`_fresh_captions`). Renders that get no caption (a photo card, an
+    account not `_wants_ai`) are left out. Never raises, except a cancel."""
+    renders = [r for r in renders if _caption_render(r)]
+    if not renders:
+        return {}
     key = _captions_key(state)
     try:
         caps = await _ig_captions(
@@ -2506,6 +2533,13 @@ def _start_captions(chat, state: dict, renders: list) -> None:
 # Platforms whose post carries the expanded caption rather than the bare
 # headline: Instagram and Facebook post it whole, YouTube a cut of it.
 CAPTION_PLATFORMS = ("ig", "fb", "yt")
+
+
+def _caption_render(r: dict) -> bool:
+    """Does this render get a written caption? Video renders of accounts
+    that get the AI work only — a photo card and every other account publish
+    the headline (with the brand's tag where a caption is expected)."""
+    return r.get("kind", "video") != "photo" and _wants_ai(r["brand"])
 
 
 async def _ig_captions(source_text: str, pairs: list, footage: dict | None = None,
@@ -2543,7 +2577,8 @@ async def _ig_captions(source_text: str, pairs: list, footage: dict | None = Non
     """
     # One caption per BRAND — a brand on several platforms is planned once.
     ig_pairs = list({p["render"]["brand"]["name"]: p for p in pairs
-                     if p["platform"] in CAPTION_PLATFORMS}.values())
+                     if p["platform"] in CAPTION_PLATFORMS
+                     and _caption_render(p["render"])}.values())
     brands = [dict(p["render"]["brand"],
                    style=branding.load_writing_style(
                        os.path.dirname(p["render"]["brand"]["logo"])))
@@ -2613,8 +2648,7 @@ async def _do_publish(message, bot, state: dict) -> None:
 
 async def _publish_pairs(message, bot, state: dict) -> None:
     """Push each selected pair through its platform publisher. The headline is
-    already translated per brand — Telegram destinations get lang "" so
-    publisher.publish doesn't translate again.
+    already in each render — Telegram destinations get it as it is.
 
     Takes the picker message rather than a callback query: the 🚀 Publish
     countdown and a scheduled post both end up here."""
