@@ -24,8 +24,10 @@ there is nothing for it to talk to on a server.
 > `TG_AUTOPILOT` line in `.env` is now ignored). `news-collector` and
 > `news-dispatcher` stay stopped and disabled — do not start, enable or restart
 > them, and leave them out of the deploy restart below, until the owner says
-> otherwise. Only `news-bot` (manual posting)
-> and `newsroom-bot` run. Pre-change `.env` backup: `.env.bak-2026-10-06`.
+> otherwise. Only `news-bot` (manual posting) and `render-bot` run;
+> `newsroom-bot` was stopped + `systemctl disable`d on 2026-12-18 at the
+> owner's request — leave it out of deploy restarts (a `restart` would start
+> it again) until the owner says otherwise. Pre-change `.env` backup: `.env.bak-2026-10-06`.
 
 ```
 systemctl status  news-collector news-dispatcher news-bot
@@ -39,7 +41,7 @@ systemctl restart news-bot
 | `news-dispatcher` | `modules/telegram/dispatcher.py` | The only process that scores. Publishes nothing. |
 | `news-bot` | `modules/telegram/news_bot.py` | Manual broadcaster + weekly cleanup. |
 | `render-bot` | `modules/telegram/news_bot.py` with `ENV_FILE=.env.lite` | **Lite render bot** (since 2026-11-13): render only — video in, headline spell-fixed, optional `edit:`, PulseNews-branded clip back into its own group; nothing published, no posting credentials loaded. Unit file `deploy/render-bot.service`, env template `deploy/render-bot.env.example`, data in `modules/telegram/data_lite/`. Shares `data/render.lock` with news-bot so only one renders at a time (see "Lite render bot" below). |
-| `newsroom-bot` | `modules/newsroom/main.py` | The client's WordPress→Telegram bot. Same checkout and venv as the three above since 2026-09-03 (it was the `client/wp-newsbot` branch and `/opt/wp-newsbot` before); its own token (`NR_BOT_TOKEN`), its own SQLite store under `modules/newsroom/data/`, its own BulkFollows key. A code push restarts it together with the others — the store makes restarts safe (seen articles are never reposted). |
+| `newsroom-bot` | `modules/newsroom/main.py` | The client's WordPress→Telegram bot. Same checkout and venv as the three above since 2026-09-03 (it was the `client/wp-newsbot` branch and `/opt/wp-newsbot` before); its own token (`NR_BOT_TOKEN`), its own SQLite store under `modules/newsroom/data/`, its own BulkFollows key. **Stopped + disabled since 2026-12-18 (owner)** — not restarted by deploys. The store makes a later restart safe (seen articles are never reposted). |
 
 All four are `Restart=always` and `WantedBy=multi-user.target`, so they come
 back after a crash and after a reboot.
@@ -75,6 +77,66 @@ journalctl -u render-bot -f
 render, so the 1.9 GB box never runs two at once. A started render always
 finishes; when both are waiting the main bot goes first. Each side tells its
 group when it is waiting for the other.
+
+## Two sides — Right Wing (news-bot) and Left Wing (left-bot)
+
+Two full news bots run from this one checkout, one per Telegram control group.
+A left-wing account must never get a right-wing clip, so they share no
+accounts, data, chat or token (design: `docs/superpowers/specs/2026-12-21-left-wing-bot-design.md`).
+
+| | Right Wing | Left Wing |
+|---|---|---|
+| systemd unit | `news-bot` | `left-bot` (`deploy/left-bot.service`) |
+| side env file | `.env.right` | `.env.left` (template `deploy/left-bot.env.example`) |
+| shared env | `.env.shared` (template `deploy/shared.env.example`) | same file |
+| brand files | `credentials/brands/` | `credentials/brands_left/` |
+| brand assets | `brands/GMN`, `brands/JNN` | `brands/Left/<name>/` |
+| data dir | `modules/telegram/data` | `modules/telegram/data_left` |
+
+Each bot loads its side file and then `.env.shared` underneath it (the side
+file wins). Startup refuses when `.env.shared` holds a side-only key, or when
+the sides share a brand, an account handle (IG id, FB page, YT channel, X or TG
+handle), an as-is destination, a data dir, a chat id or a bot token — the error
+names it. A shared key (OpenRouter, Apify, SMTP…) is changed once, in
+`.env.shared`. Since 2026-12-27 the lite render bot (`.env.lite`) and the radar
+(`.env.radar`) load `.env.shared` under their own file too: a shared key
+(OpenRouter, SMTP, MTProto id/hash) lives ONLY in `.env.shared` — a copy left
+in a process's own file wins and shadows it.
+
+**One-time cutover of the live Right Wing bot** (needs the owner's go — it
+restarts news-bot):
+
+```
+cd /opt/ig-automatization2
+cp .env .env.bak-$(date +%Y%m%d%H%M)
+.venv/bin/python shared/sides.py --split .env      # writes .env.shared + .env.right, .env untouched
+grep -c . .env.shared .env.right                   # eyeball: no token/chat/brand line in .env.shared
+systemctl edit news-bot     # [Service]  Environment=ENV_FILE=/opt/ig-automatization2/.env.right
+sh deploy/restart_when_idle.sh news-bot
+journalctl -u news-bot -n 30                       # "side check failed" = fix what it names
+```
+
+`.env` stays for the processes that read it by default (server.py, the
+monitor timer); `.env.shared` loads under it too.
+
+**Left Wing setup:**
+
+1. BotFather → new bot token. Add the bot to the Left Wing group as admin
+   (Delete messages right — the weekly wipe needs it). Get the group's id.
+2. `cp deploy/left-bot.env.example .env.left` and fill `NEWS_BOT_TOKEN`,
+   `TELEGRAM_CHAT_ID`, `HEALTHCHECK_URL_NEWSBOT`.
+3. One file per account in `credentials/brands_left/<name>.json` with
+   `"group": "Left"`, plus `brands/Left/<name>/logo.png` + `style.json`
+   (a brand with no logo can't render and isn't offered).
+4. Add the big-file Telegram user account to the Left Wing group, then
+   `ENV_FILE=.env.left .venv/bin/python modules/telegram/mtproto.py --login`.
+5. `cp deploy/left-bot.service /etc/systemd/system/ && systemctl daemon-reload
+   && systemctl enable --now left-bot`, then `journalctl -u left-bot -f`.
+6. From then on deploys restart both: `sh deploy/restart_when_idle.sh news-bot
+   left-bot render-bot` (it waits on `data_left/busy` too).
+
+Renders: both full bots go before the lite bot on `data/render.lock`; between
+the two full bots, whichever polls first.
 
 ## Sessions
 
@@ -295,7 +357,8 @@ them. From this PC, tar the tree without them and drop it over the old one:
 tar czf app.tar.gz --exclude=.git --exclude=__pycache__ --exclude=node_modules \
     --exclude=.env --exclude='.env.*' --exclude='credentials/*' \
     --exclude='posts/*' --exclude='modules/telegram/data/*' \
-    --exclude='modules/telegram/data_lite/*' --exclude='modules/newsroom/data/*' \
+    --exclude='modules/telegram/data_lite/*' --exclude='modules/telegram/data_left/*' \
+    --exclude='modules/newsroom/data/*' \
     --exclude='modules/radar/data/*' --exclude='backup_*' --exclude=conversationplan.md --exclude=.claude \
     --exclude=.vexp --exclude=.pytest_cache \
     --exclude='tools/find_original/chrome-profile' --exclude='tools/find_original/runs' .
@@ -307,7 +370,7 @@ tar czf app.tar.gz --exclude=.git --exclude=__pycache__ --exclude=node_modules \
 scp app.tar.gz root@193.36.38.133:/tmp/
 ssh root@193.36.38.133 'cd /opt/ig-automatization2 && tar xzf /tmp/app.tar.gz \
     && .venv/bin/pip install -q -r requirements.txt \
-    && sh deploy/restart_when_idle.sh news-bot render-bot newsroom-bot'   # collector/dispatcher: PROHIBITED, see Services
+    && sh deploy/restart_when_idle.sh news-bot render-bot'   # collector/dispatcher/newsroom-bot: PROHIBITED, see Services
 ```
 
 `restart_when_idle.sh` waits while `modules/telegram/data/busy` exists — the
